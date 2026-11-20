@@ -11,9 +11,28 @@ KERNEL_ELF32 := $(TARGET_DIR)/hunt_os32.bin
 BOOT_OBJ := $(TARGET_DIR)/boot.o
 RUST_LIB := $(TARGET_DIR)/x86_64-unknown-none/debug/libhunt_kernel.a
 
-.PHONY: all build run test clean
+STAGE1_BIN := $(TARGET_DIR)/stage1.bin
+STAGE2_BIN := $(TARGET_DIR)/stage2.bin
+DISK_IMG := $(TARGET_DIR)/disk.img
 
-all: build
+.PHONY: all build run test test-custom clean disk
+
+all: build disk
+
+$(STAGE1_BIN): src/boot/stage1.asm | $(TARGET_DIR)
+	$(NASM) -f bin -o $(STAGE1_BIN) src/boot/stage1.asm
+
+$(STAGE2_BIN): src/boot/stage2.asm | $(TARGET_DIR)
+	$(NASM) -f bin -o $(STAGE2_BIN) src/boot/stage2.asm
+
+$(DISK_IMG): $(STAGE1_BIN) $(STAGE2_BIN)
+	cat $(STAGE1_BIN) $(STAGE2_BIN) > $(DISK_IMG)
+
+disk: $(DISK_IMG)
+
+test-custom: disk
+	@chmod +x tests/test_commit1.sh
+	@./tests/test_commit1.sh
 
 $(TARGET_DIR):
 	mkdir -p $(TARGET_DIR)

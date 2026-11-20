@@ -13,3 +13,15 @@ According to Rule 12:
   - OSDev Wiki: "Serial Ports" (16550 UART I/O ports 0x3F8..0x3FF, 115200 baud, 8N1).
   - QEMU Documentation: `isa-debug-exit` device (port 0xF4, exit status = `(value << 1) | 1`).
 - **Safety & Verification**: Headless QEMU test asserting serial banner `[HUNT-OS] Step 1: Long mode booted, serial initialized` and exit status `33`.
+
+## Commit 1: Custom Stage 1 MBR & Stage 2 Load
+- **Date**: 2026-11-20
+- **Scope**:
+  - `src/boot/stage1.asm`: 512-byte MBR boot sector in 16-bit real mode. Sets up stack, COM1 serial (115200 8N1), queries INT 13h extensions (AH=41h), loads Stage 2 (32 sectors = 16 KB) via INT 13h AH=42h (or CHS AH=02h fallback), enables and verifies A20 gate via Fast A20 and 8042 keyboard controller, prints status and error codes, and jumps to `0x7E00`.
+  - `src/boot/stage2.asm`: 16-bit real-mode Stage 2 stub verifying handover magic `0x4855` and triggering QEMU `isa-debug-exit`.
+- **Architectural References**:
+  - Intel SDM Vol 3A §9.1: Real-Address Mode.
+  - Phoenix EDD Specification 3.0: INT 13h AH=41h, AH=42h with Disk Address Packet (DAP).
+  - OSDev Wiki: A20 Line (verification at 0000:7DFE vs FFFF:7E0E, Fast A20 port 0x92, 8042 keyboard controller ports 0x60/0x64).
+  - OSDev Wiki: Serial Ports (16550 UART COM1 ports 0x3F8..0x3FD).
+- **Test Gate**: Automated headless QEMU test booting raw disk image (`target/disk.img`), verifying serial output and exit code 33.

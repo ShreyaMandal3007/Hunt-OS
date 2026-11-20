@@ -10,7 +10,11 @@ build:
 run:
 	make run
 
-# Run automated test suite
+# Run automated custom bootloader test suite
+test-custom:
+	make test-custom
+
+# Run automated Multiboot test suite
 test:
 	make test
 
