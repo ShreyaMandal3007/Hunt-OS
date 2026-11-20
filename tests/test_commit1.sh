@@ -43,7 +43,7 @@ grep -q "\[S1\] Stage 2 loaded, A20 OK" "${LOG_FILE}" || {
     exit 1
 }
 
-grep -q "\[S2\] Entered Stage 2 stub successfully" "${LOG_FILE}" || {
+grep -q "\[S2\] Entered Stage 2 successfully" "${LOG_FILE}" || {
     echo "FAIL: Missing Stage 2 entry marker."
     exit 1
 }

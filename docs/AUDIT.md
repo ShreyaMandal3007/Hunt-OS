@@ -25,3 +25,16 @@ According to Rule 12:
   - OSDev Wiki: A20 Line (verification at 0000:7DFE vs FFFF:7E0E, Fast A20 port 0x92, 8042 keyboard controller ports 0x60/0x64).
   - OSDev Wiki: Serial Ports (16550 UART COM1 ports 0x3F8..0x3FD).
 - **Test Gate**: Automated headless QEMU test booting raw disk image (`target/disk.img`), verifying serial output and exit code 33.
+
+## Commit 2: Stage 2 E820 Memory Detection & 64-bit GDT
+- **Date**: 2026-11-20
+- **Scope**:
+  - `src/boot/stage2.asm`: Implemented BIOS INT 15h AX=E820h system address map detection loop into buffer at physical `0x0600`. Count stored at `[e820_count]`.
+  - Configured 64-bit Long Mode code (`0x08`), 64-bit data (`0x10`), 32-bit protected mode code (`0x18`), and 32-bit data (`0x20`) segment descriptors.
+  - Resolved Audit Finding **H4**: Ensured `align 4` boundary for the 6-byte/10-byte GDTR descriptor.
+  - Implemented 16-bit real-mode serial hex printing.
+- **Architectural References**:
+  - ACPI Specification §15: Query System Address Map (INT 15h, AX=0xE820, EDX='SMAP').
+  - Intel SDM Vol 3A §3.4.5: Segment Descriptors.
+  - Intel SDM Vol 3A §3.5.1: Load Global Descriptor Table (LGDT).
+- **Test Gate**: Automated headless QEMU test booting raw disk image, asserting E820 entries detected (`0x07` on QEMU default) and exit code 33.
