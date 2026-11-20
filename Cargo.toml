@@ -1,0 +1,14 @@
+[package]
+name = "hunt_kernel"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "hunt_kernel"
+crate-type = ["staticlib"]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
