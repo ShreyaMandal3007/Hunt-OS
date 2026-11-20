@@ -1,11 +1,7 @@
-ENTRY(_start)
+ENTRY(kmain)
 
 SECTIONS {
     . = 1M;
-
-    .boot : ALIGN(4K) {
-        KEEP(*(.multiboot_header))
-    }
 
     .text : ALIGN(4K) {
         *(.text .text.*)
@@ -21,5 +17,11 @@ SECTIONS {
 
     .bss : ALIGN(4K) {
         *(.bss .bss.*)
+    }
+
+    /DISCARD/ : {
+        *(.eh_frame .eh_frame_hdr)
+        *(.note .note.*)
+        *(.comment)
     }
 }

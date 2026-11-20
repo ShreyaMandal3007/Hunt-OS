@@ -1,9 +1,10 @@
-; Hunt OS - Stage 2 Bootloader (Commit 3: Protected Mode -> Paging -> Long Mode)
+; Hunt OS - Stage 2 Bootloader & ELF64 Loader (Commit 4 & 5)
 ; Loaded by Stage 1 at 0x0000:0x7E00 in Real Mode (16-bit)
 ;
 ; References:
 ;   - ACPI Specification §15: INT 15h AX=E820h Memory Map
-;   - Intel SDM Vol 3A §3.4.5: Segment Descriptors
+;   - Tool Interface Standard (TIS) Executable and Linking Format (ELF) Specification 1.2
+;   - System V Application Binary Interface AMD64 Architecture Processor Supplement
 ;   - Intel SDM Vol 3A §4.5: 4-Level Paging
 ;   - Intel SDM Vol 3A §9.8.5: Initializing IA-32e Mode
 ;   - QEMU isa-debug-exit device (I/O port 0xF4)
@@ -20,7 +21,14 @@ stage2_entry:
     mov si, msg_s2_entry
     call print_serial
 
-    ; 1. Query E820 Memory Map (ACPI Spec §15)
+    ; 1. Load Kernel ELF from Disk into RAM at 0x10000 (phys 64KB)
+    call load_kernel_from_disk
+    jc .kernel_load_error
+
+    mov si, msg_kernel_loaded
+    call print_serial
+
+    ; 2. Query E820 Memory Map (ACPI Spec §15)
     call detect_memory_e820
     jc .e820_error
 
@@ -31,12 +39,12 @@ stage2_entry:
     mov si, msg_newline
     call print_serial
 
-    ; 2. Load GDT (Audit H4: explicit align 4 before gdt_ptr)
+    ; 3. Load GDT (Audit H4: explicit align 4 before gdt_ptr)
     lgdt [gdt64_ptr]
     mov si, msg_gdt_ok
     call print_serial
 
-    ; 3. Transition to 32-bit Protected Mode
+    ; 4. Transition to 32-bit Protected Mode
     mov si, msg_pmode_enter
     call print_serial
 
@@ -56,10 +64,57 @@ stage2_entry:
     hlt
     jmp .hang
 
+.kernel_load_error:
+    mov si, err_kernel_load
+    call print_serial
+    jmp .hang
+
 .e820_error:
     mov si, err_e820
     call print_serial
     jmp .hang
+
+; ----------------------------------------------------------------------------
+; Load Kernel ELF (256 sectors = 128 KB) from disk starting at LBA 33
+; Loads in 4 chunks of 64 sectors (32 KB) to 0x10000..0x30000
+; ----------------------------------------------------------------------------
+load_kernel_from_disk:
+    mov cx, 4                   ; 4 chunks of 64 sectors = 256 sectors
+    mov word [dap_kernel.segment], 0x1000  ; Start segment (phys 0x10000)
+    mov dword [dap_kernel.lba], 33         ; Start LBA 33
+    mov dword [dap_kernel.lba + 4], 0
+
+.chunk_loop:
+    mov ah, 0x42
+    mov dl, [boot_drive]
+    mov si, dap_kernel
+    int 0x13
+    jc .error
+
+    ; Advance segment by 64 sectors * 512 bytes / 16 = 0x0800
+    add word [dap_kernel.segment], 0x0800
+    ; Advance LBA by 64
+    add dword [dap_kernel.lba], 64
+
+    dec cx
+    jnz .chunk_loop
+
+    clc
+    ret
+.error:
+    stc
+    ret
+
+align 4
+dap_kernel:
+    db 0x10                     ; Packet size (16 bytes)
+    db 0                        ; Reserved
+    dw 64                       ; 64 sectors per call (32 KB)
+    dw 0x0000                   ; Target offset
+.segment:
+    dw 0x1000                   ; Target segment
+.lba:
+    dq 33                       ; Target 64-bit LBA
 
 ; ----------------------------------------------------------------------------
 ; E820 Memory Detection (16-bit)
@@ -163,7 +218,6 @@ print_serial:
 ; ============================================================================
 bits 32
 protected_mode_entry:
-    ; Reload segment registers with 32-bit data descriptor (0x20)
     mov ax, 0x20
     mov ds, ax
     mov es, ax
@@ -175,71 +229,58 @@ protected_mode_entry:
     ; ------------------------------------------------------------------------
     ; Audit C2 Fix: Explicit zeroing of page tables (0x2000..0x4FFF = 12 KB)
     ; ------------------------------------------------------------------------
-    mov edi, 0x2000             ; PML4 at 0x2000, PDPT at 0x3000, PD at 0x4000
-    mov ecx, 3072               ; 3072 * 4 bytes = 12288 bytes (3 pages)
+    mov edi, 0x2000
+    mov ecx, 3072               ; 3072 * 4 bytes = 12 KB
     xor eax, eax
     cld
     rep stosd
 
-    ; ------------------------------------------------------------------------
     ; Setup 4-Level Paging (Intel SDM Vol 3A §4.5)
-    ; ------------------------------------------------------------------------
-    ; PML4[0] -> PDPT at 0x3000 (Present | Writable = 0x03)
-    mov dword [0x2000], 0x3003
+    mov dword [0x2000], 0x3003  ; PML4[0] -> PDPT
     mov dword [0x2004], 0
-
-    ; PDPT[0] -> PD at 0x4000 (Present | Writable = 0x03)
-    mov dword [0x3000], 0x4003
+    mov dword [0x3000], 0x4003  ; PDPT[0] -> PD
     mov dword [0x3004], 0
 
-    ; ------------------------------------------------------------------------
-    ; Audit C1 Fix: Add-accumulator instead of MUL ECX (avoids EDX clobber)
-    ; Identity map 512 entries of 2MB huge pages = 1GB physical RAM
-    ; ------------------------------------------------------------------------
-    mov edi, 0x4000             ; PD table base
-    mov eax, 0x83               ; Physical 0x0 | Present | Writable | Huge (bit 7)
-    mov ecx, 512                ; 512 entries * 2MB = 1GB
+    ; Audit C1 Fix: Add-accumulator loop (no MUL ECX)
+    ; Identity map 512 * 2MB = 1GB physical memory
+    mov edi, 0x4000
+    mov eax, 0x83               ; Phys 0x0 | Present | Writable | Huge
+    mov ecx, 512
 
 .map_pd_loop:
-    mov [edi], eax              ; Low 32 bits
-    mov dword [edi + 4], 0      ; High 32 bits
-    add eax, 0x200000           ; Add 2MB (no multiplication!)
-    add edi, 8                  ; Next 64-bit page directory entry
+    mov [edi], eax
+    mov dword [edi + 4], 0
+    add eax, 0x200000
+    add edi, 8
     dec ecx
     jnz .map_pd_loop
 
-    ; ------------------------------------------------------------------------
     ; Enable Long Mode (Intel SDM Vol 3A §9.8.5)
-    ; ------------------------------------------------------------------------
-    ; 1. Load CR3 with PML4 address (0x2000)
     mov eax, 0x2000
     mov cr3, eax
 
-    ; 2. Enable PAE in CR4 (bit 5)
     mov eax, cr4
-    or eax, 1 << 5
+    or eax, 1 << 5              ; CR4.PAE = 1
     mov cr4, eax
 
-    ; 3. Enable IA-32e Mode in IA32_EFER MSR (0xC0000080, bit 8: LME)
-    mov ecx, 0xC0000080
+    mov ecx, 0xC0000080         ; IA32_EFER
     rdmsr
-    or eax, 1 << 8
+    or eax, 1 << 8              ; LME = 1
     wrmsr
 
-    ; 4. Enable Paging in CR0 (bit 31: PG, bit 0: PE)
     mov eax, cr0
-    or eax, (1 << 31) | 1
+    or eax, (1 << 31) | 1       ; CR0.PG = 1, CR0.PE = 1
     mov cr0, eax
 
     ; Far jump to 64-bit code segment (0x08)
     jmp 0x08:long_mode_entry
 
 ; ============================================================================
-; 64-bit Long Mode
+; 64-bit Long Mode: ELF64 Parser & Kernel Execution
 ; ============================================================================
 bits 64
+default abs
 long_mode_entry:
-    ; Reload segment registers with 64-bit data descriptor (0x10)
     mov ax, 0x10
     mov ds, ax
     mov es, ax
@@ -248,11 +289,104 @@ long_mode_entry:
     mov ss, ax
     mov rsp, 0x7C00
 
-    ; Print Long Mode banner over serial COM1
     mov rsi, msg_long_mode
     call print_serial_64
 
-    ; Trigger QEMU isa-debug-exit device on port 0xF4 with code 0x10 (exit code 33)
+    ; ------------------------------------------------------------------------
+    ; Populate BootInfo structure at physical 0x5000
+    ; ------------------------------------------------------------------------
+    mov dword [0x5000], 0x48554E54      ; magic = 'HUNT'
+    mov dword [0x5004], 1               ; version = 1
+    movzx eax, word [e820_count]
+    mov dword [0x5008], eax             ; e820_count
+    mov dword [0x500C], 0               ; _pad
+    mov qword [0x5010], 0x0600          ; e820_ptr -> 0x0600
+    mov qword [0x5018], 0               ; framebuffer
+    mov qword [0x5020], 0               ; acpi_rsdp
+    mov qword [0x5028], 0x100000        ; kernel_phys
+    mov qword [0x5030], 131072          ; kernel_size (128 KB)
+
+    ; ------------------------------------------------------------------------
+    ; Parse ELF64 Binary loaded at physical 0x10000
+    ; ------------------------------------------------------------------------
+    ; Verify ELF Magic: 0x7F, 'E', 'L', 'F'
+    cmp dword [0x10000], 0x464C457F
+    jne .elf_error
+
+    ; Verify 64-bit ELF (EI_CLASS == 2)
+    cmp byte [0x10004], 2
+    jne .elf_error
+
+    ; R8 = e_entry (offset 0x18, 8 bytes)
+    mov r8, [0x10018]
+
+    ; RBX = pointer to program headers = 0x10000 + e_phoff (offset 0x20)
+    mov rbx, [0x10020]
+    add rbx, 0x10000
+
+    ; RCX = e_phnum (offset 0x38, 2 bytes)
+    movzx rcx, word [0x10038]
+
+    ; RDX = e_phentsize (offset 0x36, 2 bytes)
+    movzx rdx, word [0x10036]
+
+.ph_loop:
+    test rcx, rcx
+    jz .ph_done
+
+    ; Check p_type == 1 (PT_LOAD)
+    cmp dword [rbx], 1
+    jne .next_ph
+
+    ; RSI = source = 0x10000 + p_offset (offset 0x08)
+    mov rsi, [rbx + 0x08]
+    add rsi, 0x10000
+
+    ; RDI = destination physical address = p_paddr (offset 0x18)
+    mov rdi, [rbx + 0x18]
+
+    ; R9 = p_filesz (offset 0x20)
+    mov r9, [rbx + 0x20]
+
+    ; R10 = p_memsz (offset 0x28)
+    mov r10, [rbx + 0x28]
+
+    ; Copy p_filesz bytes from RSI to RDI
+    push rcx
+    mov rcx, r9
+    cld
+    rep movsb
+
+    ; Zero out (p_memsz - p_filesz) bytes for BSS
+    mov rcx, r10
+    sub rcx, r9
+    jbe .no_bss
+    xor al, al
+    rep stosb
+.no_bss:
+    pop rcx
+
+.next_ph:
+    add rbx, rdx                ; Next program header
+    dec rcx
+    jmp .ph_loop
+
+.ph_done:
+    mov rsi, msg_elf_ok
+    call print_serial_64
+
+    ; ------------------------------------------------------------------------
+    ; Invoke Rust kmain(&BootInfo) in 64-bit Long Mode
+    ; System V AMD64 ABI: 1st argument in RDI = 0x5000 (&BootInfo)
+    ; ------------------------------------------------------------------------
+    mov rdi, 0x5000
+    call r8                     ; Call kernel entry point!
+
+    ; Check return status in EAX (0 = success, non-zero = failure)
+    test eax, eax
+    jnz .kernel_failure
+
+    ; Success: Trigger QEMU isa-debug-exit device on port 0xF4 with 0x10 (exit code 33)
     mov dx, 0xF4
     mov al, 0x10
     out dx, al
@@ -260,6 +394,20 @@ long_mode_entry:
 .hang64:
     cli
     hlt
+    jmp .hang64
+
+.kernel_failure:
+    mov dx, 0xF4
+    mov al, 0x11                ; Error exit code 35
+    out dx, al
+    jmp .hang64
+
+.elf_error:
+    mov rsi, err_elf_bad
+    call print_serial_64
+    mov dx, 0xF4
+    mov al, 0x11
+    out dx, al
     jmp .hang64
 
 print_serial_64:
@@ -309,14 +457,18 @@ gdt64_ptr:
     dw $ - gdt64 - 1
     dd gdt64
 
-msg_s2_entry:   db "[S2] Entered Stage 2 successfully", 0x0A, 0
-msg_e820_ok:    db "[S2] E820 entries detected: 0x", 0
-msg_gdt_ok:     db "[S2] GDT loaded successfully", 0x0A, 0
-msg_pmode_enter:db "[S2] Switching to 32-bit Protected Mode", 0x0A, 0
-msg_long_mode:  db "[S2] Entered 64-bit Long Mode successfully", 0x0A, 0
-msg_newline:    db 0x0A, 0
-err_s2_magic:   db "[S2] ERR: Bad magic", 0x0A, 0
-err_e820:       db "[S2] ERR: E820 failed", 0x0A, 0
+msg_s2_entry:      db "[S2] Entered Stage 2 successfully", 0x0A, 0
+msg_kernel_loaded: db "[S2] Kernel ELF loaded from disk into RAM", 0x0A, 0
+msg_e820_ok:       db "[S2] E820 entries detected: 0x", 0
+msg_gdt_ok:        db "[S2] GDT loaded successfully", 0x0A, 0
+msg_pmode_enter:   db "[S2] Switching to 32-bit Protected Mode", 0x0A, 0
+msg_long_mode:     db "[S2] Entered 64-bit Long Mode successfully", 0x0A, 0
+msg_elf_ok:        db "[S2] Kernel ELF64 parsed & loaded to 0x100000", 0x0A, 0
+msg_newline:       db 0x0A, 0
+err_s2_magic:      db "[S2] ERR: Bad magic", 0x0A, 0
+err_kernel_load:   db "[S2] ERR: Failed to read kernel from disk", 0x0A, 0
+err_e820:          db "[S2] ERR: E820 failed", 0x0A, 0
+err_elf_bad:       db "[S2] ERR: Invalid ELF64 image", 0x0A, 0
 
 ; Pad Stage 2 to 32 sectors (16 KB)
 times 16384-($-$$) db 0

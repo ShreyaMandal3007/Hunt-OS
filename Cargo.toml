@@ -7,6 +7,10 @@ edition = "2021"
 name = "hunt_kernel"
 crate-type = ["staticlib"]
 
+[[bin]]
+name = "hunt_kernel_elf"
+path = "src/main.rs"
+
 [profile.dev]
 panic = "abort"
 

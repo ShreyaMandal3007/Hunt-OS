@@ -51,3 +51,18 @@ According to Rule 12:
   - Intel SDM Vol 3A §4.5: 4-Level Paging (PML4 at 0x2000, PDPT at 0x3000, PD at 0x4000).
   - Intel SDM Vol 3A §9.8.5: Initializing IA-32e Mode.
 - **Test Gate**: Automated headless QEMU test asserting both protected mode and 64-bit long mode serial markers, ending with `isa-debug-exit` status 33.
+
+## Commit 4: Disk ELF64 Kernel Loading, BootInfo Handover, and 64-bit Rust kmain Milestone
+- **Date**: 2026-11-20
+- **Scope**:
+  - `src/boot/stage2.asm`: Implemented INT 13h AH=42h multi-chunk disk reader (loading 256 sectors = 128 KB from LBA 33 to physical `0x10000`).
+  - Implemented 64-bit ELF parser in Long Mode: validates ELF64 magic, reads `e_entry`, copies all `PT_LOAD` segments to physical target addresses (`0x100000`), and zero-initializes `.bss` memory (`p_memsz - p_filesz`).
+  - Constructed `BootInfo` structure at physical `0x5000` containing magic `0x48554E54` ('HUNT'), version 1, E820 count, E820 pointer `0x0600`, physical kernel base, and size.
+  - `src/main.rs`: 64-bit Rust kernel entry point `kmain(&BootInfo)` returning `i32` C-ABI. Verifies `BootInfo` magic, memory map entry count, and prints confirmation over COM1 serial.
+  - Resolved Audit Finding **M3**: Added `cli` in kernel panic handler to guard against nested interrupts.
+  - Resolved Audit Finding **M5**: Added `/DISCARD/` for `.eh_frame`, `.note`, `.comment` in `linker.ld`.
+- **Architectural References**:
+  - Tool Interface Standard (TIS) Executable and Linking Format (ELF) Specification 1.2 (ELF64 headers & PT_LOAD).
+  - System V AMD64 ABI: First argument passed in `RDI`.
+  - ACPI Specification §15: E820 memory map handover.
+- **Milestone Gate**: Headless QEMU test booting raw disk image (`target/disk.img`), verifying the complete chain from Stage 1 MBR -> Stage 2 -> Protected Mode -> Long Mode -> ELF64 loader -> Rust `kmain(&BootInfo)` -> debug exit 33. All four automated tests pass.
