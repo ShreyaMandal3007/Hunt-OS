@@ -66,3 +66,17 @@ According to Rule 12:
   - System V AMD64 ABI: First argument passed in `RDI`.
   - ACPI Specification §15: E820 memory map handover.
 - **Milestone Gate**: Headless QEMU test booting raw disk image (`target/disk.img`), verifying the complete chain from Stage 1 MBR -> Stage 2 -> Protected Mode -> Long Mode -> ELF64 loader -> Rust `kmain(&BootInfo)` -> debug exit 33. All four automated tests pass.
+
+## Commit 5: UEFI Boot Path (uefi crate + OVMF) & Limine Protocol Fallback
+- **Date**: 2026-11-20
+- **Scope**:
+  - `src/uefi_main.rs`: UEFI second boot path application targeting `x86_64-unknown-uefi` using the `uefi` crate (v0.31). Initializes serial COM1 output, executes, and triggers QEMU `isa-debug-exit` device.
+  - `tests/test_uefi.sh`: Headless QEMU test booting an EFI System Partition (ESP) FAT image (`target/uefi_esp.img`) backed by `/usr/share/ovmf/OVMF.fd` firmware. Asserts exit status 33 and exact serial banner.
+  - `Cargo.toml`: Added `uefi` dependency for UEFI target, and `limine = "0.5.0"` optional dependency behind cargo feature `limine`.
+  - `src/main.rs`: Implemented Limine boot protocol request blocks (`limine::BaseRevision`, `MemoryMapRequest`, `HhdmRequest`) behind `#[cfg(feature = "limine")]`.
+  - `rust-toolchain.toml`: Pinned targets `x86_64-unknown-none` and `x86_64-unknown-uefi`.
+- **Architectural References**:
+  - Unified Extensible Firmware Interface (UEFI) Specification 2.10.
+  - Limine Boot Protocol Specification v5/v6.
+  - OVMF (Open Virtual Machine Firmware) x86_64 firmware for QEMU.
+- **Test Gate**: `make test-all` passes all test suites: Multiboot legacy, custom BIOS MBR/Stage2/ELF64, UEFI OVMF, and Limine feature compilation.

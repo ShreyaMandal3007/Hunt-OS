@@ -280,3 +280,32 @@ fn panic(info: &PanicInfo) -> ! {
         core::hint::spin_loop();
     }
 }
+
+/// Optional Limine protocol boot fallback behind cargo feature `limine`
+#[cfg(feature = "limine")]
+pub mod limine_boot {
+    use super::*;
+
+    #[used]
+    #[link_section = ".requests"]
+    static BASE_REVISION: limine::BaseRevision = limine::BaseRevision::new();
+
+    #[used]
+    #[link_section = ".requests"]
+    static MEMMAP_REQUEST: limine::request::MemoryMapRequest = limine::request::MemoryMapRequest::new();
+
+    #[used]
+    #[link_section = ".requests"]
+    static HHDM_REQUEST: limine::request::HhdmRequest = limine::request::HhdmRequest::new();
+
+    #[no_mangle]
+    pub extern "C" fn limine_entry() -> ! {
+        let _ = serial_print("[LIMINE] Limine bootloader fallback entry reached successfully\n");
+        unsafe {
+            outb(0xF4, 0x10);
+        }
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+}

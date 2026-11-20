@@ -11,8 +11,20 @@ crate-type = ["staticlib"]
 name = "hunt_kernel_elf"
 path = "src/main.rs"
 
+[[bin]]
+name = "hunt_uefi"
+path = "src/uefi_main.rs"
+
+[features]
+default = []
+limine = ["dep:limine"]
+
 [dependencies]
 sha2 = { version = "0.10.8", default-features = false, features = ["force-soft"] }
+limine = { version = "0.5.0", optional = true }
+
+[target.'cfg(target_os = "uefi")'.dependencies]
+uefi = { version = "0.31", default-features = false, features = ["panic_handler"] }
 
 [profile.dev]
 panic = "abort"
