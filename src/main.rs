@@ -3,12 +3,17 @@
 
 use core::arch::asm;
 use core::panic::PanicInfo;
+use sha2::{Digest, Sha256};
 
-/// COM1 16550 UART I/O Ports
+/// COM1 16550 UART Ports
 const COM1_DATA: u16 = 0x3F8;
 const COM1_LSR: u16 = 0x3FD;
 
-/// E820 Memory Map entry passed by Stage 2
+/// VGA Text Buffer Physical Base (80x25, 2 bytes per cell)
+const VGA_BUFFER: *mut u8 = 0xB8000 as *mut u8;
+const VGA_WIDTH: usize = 80;
+
+/// E820 Memory Map entry
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct E820Entry {
@@ -18,25 +23,24 @@ pub struct E820Entry {
     pub acpi_extended: u32,
 }
 
-/// BootInfo structure passed by the Stage 2 bootloader at physical 0x5000
+/// BootInfo structure passed by Stage 2 at physical 0x5000
 #[repr(C)]
 #[derive(Debug)]
 pub struct BootInfo {
     pub magic: u32,          // 0x48554E54 ('HUNT')
     pub version: u32,        // 1
-    pub e820_count: u32,     // Number of valid E820 entries
+    pub e820_count: u32,
     pub _pad: u32,
-    pub e820_ptr: u64,       // Physical pointer to E820 entries (0x0600)
-    pub framebuffer: u64,    // Linear framebuffer base (0 for now)
-    pub acpi_rsdp: u64,      // ACPI RSDP physical address (0 for now)
-    pub kernel_phys: u64,    // Physical base where kernel was loaded
+    pub e820_ptr: u64,       // Physical address 0x0600
+    pub framebuffer: u64,    // Linear framebuffer (0 for now)
+    pub acpi_rsdp: u64,      // ACPI RSDP (0 for now)
+    pub kernel_phys: u64,    // Physical base (0x100000)
     pub kernel_size: u64,    // Size in bytes
 }
 
 #[inline]
 unsafe fn outb(port: u16, val: u8) {
-    // SAFETY: Outputting byte to verified COM1 port address per Intel SDM Vol 2B (OUT).
-    // Logged as UNSAFE-0001 in docs/UNSAFE.md.
+    // SAFETY: Verified COM1 port address (Intel SDM Vol 2B, OUT). Logged as UNSAFE-0001.
     unsafe {
         asm!("out dx, al", in("dx") port, in("al") val, options(nomem, nostack, preserves_flags));
     }
@@ -45,15 +49,14 @@ unsafe fn outb(port: u16, val: u8) {
 #[inline]
 unsafe fn inb(port: u16) -> u8 {
     let val: u8;
-    // SAFETY: Reading byte from verified COM1 LSR port address per Intel SDM Vol 2B (IN).
-    // Logged as UNSAFE-0001 in docs/UNSAFE.md.
+    // SAFETY: Verified COM1 port address (Intel SDM Vol 2B, IN). Logged as UNSAFE-0001.
     unsafe {
         asm!("in al, dx", in("dx") port, out("al") val, options(nomem, nostack, preserves_flags));
     }
     val
 }
 
-/// Writes string to COM1 serial port with timeout
+/// Serial output with timeout
 pub fn serial_print(s: &str) -> Result<(), &'static str> {
     for &byte in s.as_bytes() {
         let mut timeout = 100_000usize;
@@ -67,7 +70,6 @@ pub fn serial_print(s: &str) -> Result<(), &'static str> {
                 None => return Err("Serial transmission timed out"),
             };
         }
-
         unsafe {
             outb(COM1_DATA, byte);
         }
@@ -75,12 +77,141 @@ pub fn serial_print(s: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn serial_print_hex(bytes: &[u8]) -> Result<(), &'static str> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for &b in bytes {
+        let h = [HEX[(b >> 4) as usize], HEX[(b & 0xF) as usize]];
+        let s = core::str::from_utf8(&h).map_err(|_| "UTF-8 conversion error")?;
+        serial_print(s)?;
+    }
+    Ok(())
+}
+
+/// Write text directly to the VGA text buffer at a given row and column.
+fn vga_write(row: usize, col: usize, text: &str, attr: u8) {
+    if row >= 25 {
+        return;
+    }
+    for (i, byte) in text.as_bytes().iter().enumerate() {
+        let c = col + i;
+        if c >= VGA_WIDTH {
+            break;
+        }
+        let offset = (row * VGA_WIDTH + c) * 2;
+        // SAFETY: Writing within valid bounds of VGA buffer [0..80*25*2 = 4000 bytes].
+        // Logged as UNSAFE-0002 in docs/UNSAFE.md.
+        unsafe {
+            *VGA_BUFFER.add(offset) = *byte;
+            *VGA_BUFFER.add(offset + 1) = attr;
+        }
+    }
+}
+
+/// Render the 4x4 tamper-evident color fingerprint on VGA text mode and serial.
+fn render_fingerprint(digest: &[u8; 32]) -> Result<(), &'static str> {
+    serial_print("\n[VISUALIZER] ==================================================\n")?;
+    serial_print("[VISUALIZER]          TAMPER-EVIDENT BOOT FINGERPRINT          \n")?;
+    serial_print("[VISUALIZER] ==================================================\n")?;
+    serial_print("[VISUALIZER] Kernel SHA-256 Digest:\n  ")?;
+    serial_print_hex(digest)?;
+    serial_print("\n\n[VISUALIZER] 4x4 Color-Grid Fingerprint:\n")?;
+
+    vga_write(12, 2, "=== TAMPER-EVIDENT BOOT FINGERPRINT (SHA-256) ===", 0x0E); // Yellow on black
+    vga_write(13, 2, "Kernel SHA-256:", 0x07);
+
+    // Write hex string to VGA (first 32 chars of hash on row 13, remaining 32 on row 14)
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for (i, &b) in digest.iter().enumerate() {
+        let row = 14 + (i / 16);
+        let col = 2 + (i % 16) * 2;
+        let c1 = HEX[(b >> 4) as usize] as char;
+        let c2 = HEX[(b & 0xF) as usize] as char;
+        let mut buf = [0u8; 2];
+        buf[0] = c1 as u8;
+        buf[1] = c2 as u8;
+        if let Ok(s) = core::str::from_utf8(&buf) {
+            vga_write(row, col, s, 0x0B); // Light cyan
+        }
+    }
+
+    // Derive 4x4 grid cells (16 cells from 32 bytes: each cell from 2 bytes b0, b1)
+    serial_print("  +----+----+----+----+\n")?;
+    for row in 0..4 {
+        serial_print("  |")?;
+        for col in 0..4 {
+            let idx = (row * 4 + col) * 2;
+            let b0 = digest[idx];
+            let b1 = digest[idx + 1];
+            // VGA color index: 1..15 (exclude black 0)
+            let color = ((b0 ^ b1) % 14) + 1;
+
+            // Draw on VGA at row (17 + row), col (4 + col * 4)
+            // Draw double block character 0xDB with foreground color
+            let offset = ((17 + row) * VGA_WIDTH + (4 + col * 3)) * 2;
+            // SAFETY: Valid VGA buffer bounds [row 17..20, col 4..16].
+            // Logged as UNSAFE-0002 in docs/UNSAFE.md.
+            unsafe {
+                *VGA_BUFFER.add(offset) = 0xDB;
+                *VGA_BUFFER.add(offset + 1) = color;
+                *VGA_BUFFER.add(offset + 2) = 0xDB;
+                *VGA_BUFFER.add(offset + 3) = color;
+            }
+
+            // Print cell to serial as hex code
+            let mut cell = [0u8; 3];
+            cell[0] = b' ';
+            cell[1] = HEX[(color & 0xF) as usize];
+            cell[2] = b' ';
+            let cell_str = core::str::from_utf8(&cell).map_err(|_| "UTF-8 error")?;
+            serial_print(cell_str)?;
+            serial_print("|")?;
+        }
+        serial_print("\n  +----+----+----+----+\n")?;
+    }
+    serial_print("[VISUALIZER] ==================================================\n")?;
+    Ok(())
+}
+
+/// Verify SHA-256 against official NIST FIPS 180-4 test vectors (Rule 6).
+fn verify_sha256_nist_vectors() -> Result<(), &'static str> {
+    // Test Vector 1: Empty string ""
+    // Expected: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    let expected_empty: [u8; 32] = [
+        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14,
+        0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
+        0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c,
+        0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
+    ];
+    let hasher = Sha256::new();
+    let digest_empty = hasher.finalize();
+    if digest_empty.as_slice() != expected_empty {
+        return Err("NIST SHA-256 test vector 1 (empty string) failed");
+    }
+
+    // Test Vector 2: "abc"
+    // Expected: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    let expected_abc: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
+        0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
+        0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+    ];
+    let mut hasher = Sha256::new();
+    hasher.update(b"abc");
+    let digest_abc = hasher.finalize();
+    if digest_abc.as_slice() != expected_abc {
+        return Err("NIST SHA-256 test vector 2 ('abc') failed");
+    }
+
+    serial_print("[CRYPTO] Official NIST FIPS 180-4 SHA-256 test vectors PASSED\n")?;
+    Ok(())
+}
+
 fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
     serial_print("[K] 64-bit kernel started execution at 0x100000\n")?;
 
-    // Validate BootInfo magic ('HUNT' = 0x48554E54)
     if boot_info.magic != 0x48554E54 {
-        return Err("BootInfo magic mismatch: expected 'HUNT'");
+        return Err("BootInfo magic mismatch");
     }
 
     if boot_info.version != 1 {
@@ -93,6 +224,24 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
 
     serial_print("[K] BootInfo verified: magic='HUNT', version=1\n")?;
     serial_print("[K] E820 memory map entries present\n")?;
+
+    // 1. Verify official crypto test vectors (Rule 6)
+    verify_sha256_nist_vectors()?;
+
+    // 2. Compute kernel image SHA-256 hash
+    let kernel_bytes = unsafe {
+        core::slice::from_raw_parts(
+            boot_info.kernel_phys as *const u8,
+            boot_info.kernel_size as usize,
+        )
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(kernel_bytes);
+    let digest: [u8; 32] = hasher.finalize().into();
+
+    // 3. Render Boot Visualizer & Tamper-Evident Fingerprint
+    render_fingerprint(&digest)?;
+
     serial_print("[K] 64-bit Rust kernel milestone reached successfully\n")?;
     Ok(())
 }
@@ -101,17 +250,32 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
 pub extern "C" fn kmain(boot_info: &BootInfo) -> i32 {
     match kernel_main(boot_info) {
         Ok(()) => 0,
-        Err(_) => 1,
+        Err(err) => {
+            let _ = serial_print("[K] ERR: ");
+            let _ = serial_print(err);
+            let _ = serial_print("\n");
+            1
+        }
     }
 }
 
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    // Audit M3 fix: Disable interrupts on panic so exceptions/NMIs do not nest into spin loop
+fn panic(info: &PanicInfo) -> ! {
+    // SAFETY: Disable interrupts on panic to avoid nesting (Intel SDM Vol 2A, CLI).
+    // Logged as UNSAFE-0003 in docs/UNSAFE.md.
     unsafe {
         asm!("cli", options(nomem, nostack));
     }
-    let _ = serial_print("[K] Kernel Panic encountered!\n");
+    let _ = serial_print("[K] Kernel Panic encountered: ");
+    if let Some(loc) = info.location() {
+        let _ = serial_print(loc.file());
+    }
+    let _ = serial_print("\n");
+
+    // Exit QEMU with error status 35
+    unsafe {
+        outb(0xF4, 0x11);
+    }
     loop {
         core::hint::spin_loop();
     }

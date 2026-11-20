@@ -287,7 +287,7 @@ long_mode_entry:
     mov fs, ax
     mov gs, ax
     mov ss, ax
-    mov rsp, 0x7C00
+    mov rsp, 0x80000            ; 512 KB stack headroom (prevents stack trashing BootInfo at 0x5000)
 
     mov rsi, msg_long_mode
     call print_serial_64

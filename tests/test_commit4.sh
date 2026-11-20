@@ -53,5 +53,20 @@ grep -q "\[K\] 64-bit Rust kernel milestone reached successfully" "${LOG_FILE}" 
     exit 1
 }
 
+grep -q "\[CRYPTO\] Official NIST FIPS 180-4 SHA-256 test vectors PASSED" "${LOG_FILE}" || {
+    echo "FAIL: Missing NIST crypto test vector verification."
+    exit 1
+}
+
+grep -q "\[VISUALIZER\]          TAMPER-EVIDENT BOOT FINGERPRINT" "${LOG_FILE}" || {
+    echo "FAIL: Missing tamper-evident visualizer marker."
+    exit 1
+}
+
+grep -q "\[VISUALIZER\] 4x4 Color-Grid Fingerprint:" "${LOG_FILE}" || {
+    echo "FAIL: Missing 4x4 color-grid marker."
+    exit 1
+}
+
 echo "==> [MILESTONE PASSED] Rust kmain() runs in 64-bit mode via custom BIOS bootloader & ELF64 parser!"
 exit 0

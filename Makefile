@@ -44,10 +44,11 @@ $(STAGE2_BIN): src/boot/stage2.asm | $(TARGET_DIR)
 
 $(KERNEL_ELF64): Cargo.toml rust-toolchain.toml src/main.rs linker.ld
 	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tlinker.ld" $(CARGO) build --target x86_64-unknown-none --bin hunt_kernel_elf
+	objcopy --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_stripped.elf
 
 $(KERNEL_PADDED): $(KERNEL_ELF64)
 	dd if=/dev/zero of=$(KERNEL_PADDED) bs=512 count=256 2>/dev/null
-	dd if=$(KERNEL_ELF64) of=$(KERNEL_PADDED) conv=notrunc 2>/dev/null
+	dd if=$(TARGET_DIR)/hunt_kernel_stripped.elf of=$(KERNEL_PADDED) conv=notrunc 2>/dev/null
 
 $(DISK_IMG): $(STAGE1_BIN) $(STAGE2_BIN) $(KERNEL_PADDED)
 	cat $(STAGE1_BIN) $(STAGE2_BIN) $(KERNEL_PADDED) > $(DISK_IMG)
