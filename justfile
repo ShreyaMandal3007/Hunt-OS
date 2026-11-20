@@ -1,42 +1,35 @@
 # Hunt OS Justfile
+# Supports custom x86_64 target, BIOS MBR, and UEFI
 
 default: build
 
-# Build kernel image
+# Build kernel image, MBR boot sector, and disk image
 build:
 	make build
+
+# Run custom BIOS kernel in headless QEMU
+run:
+	make run
+
+# Run QEMU in debug mode (GDB server listening on :1234, paused waiting for debugger)
+debug:
+	make debug
+
+# Run Step 0 automated test (verifies 512-byte boot sector, VGA and COM1 serial "Hunt OS")
+test:
+	make test-step0
+
+# Run all automated test suites (Step 0, Step 1 custom stages, UEFI, Limine, Multiboot)
+test-all:
+	make test-all
 
 # Build UEFI ESP image
 uefi:
 	make uefi
 
-# Run custom BIOS kernel in QEMU
-run:
-	make run
-
 # Run UEFI image in QEMU with OVMF
 run-uefi:
 	make run-uefi
-
-# Run automated custom BIOS bootloader test suite
-test-custom:
-	make test-custom
-
-# Run automated UEFI boot test in headless QEMU
-test-uefi:
-	make test-uefi
-
-# Run Limine fallback compilation test
-test-limine:
-	make test-limine
-
-# Run automated Multiboot legacy test suite
-test-legacy:
-	make test
-
-# Run all automated test suites
-test:
-	make test-all
 
 # Clean build artifacts
 clean:

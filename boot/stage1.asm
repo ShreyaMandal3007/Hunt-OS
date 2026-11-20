@@ -15,6 +15,22 @@ start:
 
     mov [boot_drive], dl        ; Save boot drive passed in DL
 
+    ; Milestone: Print "Hunt OS" to VGA text mode (0xB800:0x0000)
+    mov ax, 0xB800
+    mov es, ax
+    xor di, di
+    mov si, msg_vga
+.vga_loop:
+    lodsb
+    test al, al
+    jz .vga_done
+    mov ah, 0x0F                ; White on black
+    stosw
+    jmp .vga_loop
+.vga_done:
+    xor ax, ax
+    mov es, ax                  ; Restore ES to 0
+
     call init_serial
 
     mov si, msg_s1
@@ -232,7 +248,8 @@ dap:
     dw 0x0000                   ; Segment
     dq 1                        ; LBA 1
 
-msg_s1:   db "[S1] Booting...", 0x0A, 0
+msg_vga:  db "Hunt OS", 0
+msg_s1:   db "Hunt OS", 0x0D, 0x0A, "[S1] Booting...", 0x0A, 0
 msg_ok:   db "[S1] Stage 2 loaded, A20 OK", 0x0A, 0
 err_disk: db "[S1] ERR: Disk", 0x0A, 0
 err_a20:  db "[S1] ERR: A20", 0x0A, 0

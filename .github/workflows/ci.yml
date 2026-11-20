@@ -1,0 +1,48 @@
+name: Hunt OS CI
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "**" ]
+
+jobs:
+  build-and-test:
+    name: Build & Headless QEMU Boot Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            nasm \
+            qemu-system-x86 \
+            ovmf \
+            mtools \
+            lld \
+            dosfstools
+
+      - name: Install Rust Nightly (pinned 2024-11-01)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: nightly-2024-11-01
+          targets: x86_64-unknown-none,x86_64-unknown-uefi
+          components: rust-src,llvm-tools-preview
+
+      - name: Install Just runner
+        uses: extra-actions/setup-just@v2
+
+      - name: Build Hunt OS (custom target x86_64-hunt, BIOS MBR, UEFI)
+        run: |
+          just build
+
+      - name: Step 0 Milestone Test (512-byte boot sector, VGA and COM1 serial check)
+        run: |
+          just test
+
+      - name: Full Test Suite (BIOS custom stages, UEFI OVMF, Limine feature check)
+        run: |
+          just test-all

@@ -6,14 +6,15 @@ edition = "2021"
 [lib]
 name = "hunt_kernel"
 crate-type = ["staticlib"]
+path = "kernel/src/lib.rs"
 
 [[bin]]
 name = "hunt_kernel_elf"
-path = "src/main.rs"
+path = "kernel/src/main.rs"
 
 [[bin]]
 name = "hunt_uefi"
-path = "src/uefi_main.rs"
+path = "kernel/src/uefi_main.rs"
 
 [features]
 default = []

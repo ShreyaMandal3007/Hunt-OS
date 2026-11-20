@@ -80,3 +80,32 @@ According to Rule 12:
   - Limine Boot Protocol Specification v5/v6.
   - OVMF (Open Virtual Machine Firmware) x86_64 firmware for QEMU.
 - **Test Gate**: `make test-all` passes all test suites: Multiboot legacy, custom BIOS MBR/Stage2/ELF64, UEFI OVMF, and Limine feature compilation.
+
+## Step 0: Repository Layout, Custom Target `x86_64-hunt.json`, Tooling, CI, and 512-Byte Boot Sector Milestone
+- **Date**: 2026-11-20
+- **Scope**:
+  - Created standardized repo layout: `/boot`, `/kernel`, `/drivers`, `/net`, `/crypto`, `/shell`, `/userland`, `/tools`, `/tests`, `/docs`.
+  - Added custom target specification `x86_64-hunt.json`:
+    - `"disable-redzone": true` (AMD64 ABI / Intel SDM: red zone disabled for kernel execution).
+    - `"features": "-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float"` (soft-float bare-metal execution).
+    - `"panic-strategy": "abort"`.
+    - `"code-model": "kernel"`.
+  - Updated `boot/stage1.asm`:
+    - Exactly 512 bytes MBR sector ending with signature `0xAA55`.
+    - Milestone: Writes "Hunt OS" directly to VGA text mode video memory at segment `0xB800:0x0000` (bright white on black).
+    - Milestone: Transmits "Hunt OS\r\n" to COM1 UART serial port (`0x3F8`).
+  - Added `justfile` providing `build`, `run`, `debug` (`-s -S` GDB stub), `test` (Step 0 test), and `test-all`.
+  - Added GitHub Actions workflow `.github/workflows/ci.yml` booting headless in QEMU, checking serial output for "Hunt OS", and running test suites.
+  - Drafted comprehensive architecture specifications:
+    - `docs/THREAT_MODEL.md` (attacker profiles, hardware isolation, zero ambient authority, side channels, decision points marked `DECISION NEEDED`).
+    - `docs/CAPABILITIES.md` (128-bit descriptor layout, CSpace/CNode architecture, untyped memory retyping, derivation, decision points marked `DECISION NEEDED`).
+    - `docs/SYSCALLS.md` (x86_64 `syscall`/`sysret`, MSRs `IA32_LSTAR`/`STAR`/`FMASK`, System V register allocation, syscall table, decision points marked `DECISION NEEDED`).
+  - Seamlessly merged Step 0 and Step 1 so that both Step 0 milestone test (`tests/test_step0.sh`) and Step 1 milestones/sub-tests pass harmoniously.
+- **Architectural References**:
+  - Intel SDM Vol. 2B: `SYSCALL` and `SYSRET` instructions.
+  - Intel SDM Vol. 3A Chapter 5: Interrupt & Exception Handling.
+  - Intel SDM Vol. 3B Chapter 18: Model-Specific Registers.
+  - VGA Hardware Text Mode (segment `0xB800`, 80x25 character-attribute cells).
+- **Test Gate**:
+  - `just test`: Runs `tests/test_step0.sh`, verifies 512-byte size, checks `0x55AA` signature, boots headless in QEMU, greps serial for "Hunt OS", and asserts exit code 33.
+  - `just test-all`: Passes all 6 automated test scripts across MBR, Stage 2, Long Mode, Rust kmain, UEFI OVMF, and Limine feature check.
