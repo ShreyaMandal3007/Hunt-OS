@@ -38,3 +38,16 @@ According to Rule 12:
   - Intel SDM Vol 3A §3.4.5: Segment Descriptors.
   - Intel SDM Vol 3A §3.5.1: Load Global Descriptor Table (LGDT).
 - **Test Gate**: Automated headless QEMU test booting raw disk image, asserting E820 entries detected (`0x07` on QEMU default) and exit code 33.
+
+## Commit 3: Stage 2 Protected Mode, Paging, and 64-bit Long Mode Transition
+- **Date**: 2026-11-20
+- **Scope**:
+  - `src/boot/stage2.asm`: Implemented transition from 16-bit real mode to 32-bit protected mode (`CR0.PE = 1`).
+  - Resolved Audit Finding **C2**: Explicit zeroing of page tables (0x2000..0x4FFF = 12 KB for PML4, PDPT, PD) using `rep stosd` in protected mode before populating entries.
+  - Resolved Audit Finding **C1**: Replaced `mul ecx` with an addition accumulator loop (`add eax, 0x200000`) for the 512 2MB huge page directory entries. Avoided register clobbering.
+  - Activated 64-bit IA-32e mode via `CR4.PAE = 1`, `IA32_EFER.LME = 1`, and `CR0.PG = 1`.
+  - Far jumped into 64-bit long mode (`0x08:long_mode_entry`), reloaded 64-bit data segment (`0x10`), and verified 64-bit serial output.
+- **Architectural References**:
+  - Intel SDM Vol 3A §4.5: 4-Level Paging (PML4 at 0x2000, PDPT at 0x3000, PD at 0x4000).
+  - Intel SDM Vol 3A §9.8.5: Initializing IA-32e Mode.
+- **Test Gate**: Automated headless QEMU test asserting both protected mode and 64-bit long mode serial markers, ending with `isa-debug-exit` status 33.

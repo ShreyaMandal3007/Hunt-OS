@@ -31,9 +31,10 @@ $(DISK_IMG): $(STAGE1_BIN) $(STAGE2_BIN)
 disk: $(DISK_IMG)
 
 test-custom: disk
-	@chmod +x tests/test_commit1.sh tests/test_commit2.sh
+	@chmod +x tests/test_commit1.sh tests/test_commit2.sh tests/test_commit3.sh
 	@./tests/test_commit1.sh
 	@./tests/test_commit2.sh
+	@./tests/test_commit3.sh
 
 $(TARGET_DIR):
 	mkdir -p $(TARGET_DIR)
