@@ -75,11 +75,11 @@ stage2_entry:
     jmp .hang
 
 ; ----------------------------------------------------------------------------
-; Load Kernel ELF (256 sectors = 128 KB) from disk starting at LBA 33
-; Loads in 4 chunks of 64 sectors (32 KB) to 0x10000..0x30000
+; Load Kernel ELF (512 sectors = 256 KB) from disk starting at LBA 33
+; Loads in 8 chunks of 64 sectors (32 KB) to 0x10000..0x50000
 ; ----------------------------------------------------------------------------
 load_kernel_from_disk:
-    mov cx, 4                   ; 4 chunks of 64 sectors = 256 sectors
+    mov cx, 8                   ; 8 chunks of 64 sectors = 512 sectors (256 KB)
     mov word [dap_kernel.segment], 0x1000  ; Start segment (phys 0x10000)
     mov dword [dap_kernel.lba], 33         ; Start LBA 33
     mov dword [dap_kernel.lba + 4], 0
@@ -227,10 +227,11 @@ protected_mode_entry:
     mov esp, 0x7C00
 
     ; ------------------------------------------------------------------------
-    ; Audit C2 Fix: Explicit zeroing of page tables (0x2000..0x4FFF = 12 KB)
+    ; Audit C2 Fix: Explicit zeroing of page tables (0x2000..0x6FFF = 20 KB)
+    ; Covers PML4 (0x2000), PDPT (0x3000), PD1 (0x4000), BootInfo (0x5000), PD2 (0x6000)
     ; ------------------------------------------------------------------------
     mov edi, 0x2000
-    mov ecx, 3072               ; 3072 * 4 bytes = 12 KB
+    mov ecx, 5120               ; 5120 * 4 bytes = 20 KB
     xor eax, eax
     cld
     rep stosd
@@ -238,11 +239,13 @@ protected_mode_entry:
     ; Setup 4-Level Paging (Intel SDM Vol 3A §4.5)
     mov dword [0x2000], 0x3003  ; PML4[0] -> PDPT
     mov dword [0x2004], 0
-    mov dword [0x3000], 0x4003  ; PDPT[0] -> PD
+    mov dword [0x3000], 0x4003  ; PDPT[0] -> PD1 (0..1GB)
     mov dword [0x3004], 0
+    mov dword [0x3018], 0x6003  ; PDPT[3] -> PD2 (3..4GB: APIC/IOAPIC MMIO)
+    mov dword [0x301C], 0
 
     ; Audit C1 Fix: Add-accumulator loop (no MUL ECX)
-    ; Identity map 512 * 2MB = 1GB physical memory
+    ; Identity map 1st GB: 512 * 2MB = 1GB physical memory (0x0..0x3FFFFFFF)
     mov edi, 0x4000
     mov eax, 0x83               ; Phys 0x0 | Present | Writable | Huge
     mov ecx, 512
@@ -254,6 +257,20 @@ protected_mode_entry:
     add edi, 8
     dec ecx
     jnz .map_pd_loop
+
+    ; Identity map 4th GB: 512 * 2MB = 1GB physical memory (0xC0000000..0xFFFFFFFF)
+    ; Contains Local APIC (0xFEE00000) and IOAPIC (0xFEC00000) MMIO registers
+    mov edi, 0x6000
+    mov eax, 0xC0000083         ; Phys 0xC0000000 | Present | Writable | Huge
+    mov ecx, 512
+
+.map_pd2_loop:
+    mov [edi], eax
+    mov dword [edi + 4], 0
+    add eax, 0x200000
+    add edi, 8
+    dec ecx
+    jnz .map_pd2_loop
 
     ; Enable Long Mode (Intel SDM Vol 3A §9.8.5)
     mov eax, 0x2000
@@ -304,7 +321,7 @@ long_mode_entry:
     mov qword [0x5018], 0               ; framebuffer
     mov qword [0x5020], 0               ; acpi_rsdp
     mov qword [0x5028], 0x100000        ; kernel_phys
-    mov qword [0x5030], 131072          ; kernel_size (128 KB)
+    mov qword [0x5030], 262144          ; kernel_size (256 KB)
 
     ; ------------------------------------------------------------------------
     ; Parse ELF64 Binary loaded at physical 0x10000

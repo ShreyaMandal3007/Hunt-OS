@@ -125,3 +125,28 @@ According to Rule 12:
   - `just test-tamper`: Verified identical boots and complete grid change on 1-byte flip.
   - `just run-uefi` / `make test-uefi`: Verified UEFI application boots cleanly under OVMF.
   - `just test-all`: Passes all 7 automated test suites.
+
+## Phase 1 - Step 1: IDT, Exception Handlers, TSS, IST Stacks, APIC/IOAPIC, and Periodic Timer
+- **Date**: 2026-11-21
+- **Scope**:
+  - `boot/stage2.asm`: Extended page tables in 32-bit protected mode to identity-map the 4th GB (`0xC0000000..0xFFFFFFFF`) via PD2 at `0x6000` connected to `PDPT[3]`. Provides uncacheable MMIO access to Local APIC (`0xFEE00000`) and IOAPIC (`0xFEC00000`).
+  - `boot/interrupts.asm`: Low-level NASM assembly stubs for architecture exceptions (vectors 0..31), IRQs (vectors 32..47), and spurious APIC interrupt (vector 255). Uniform stack frame pushing dummy 0 for exceptions without error codes, pushing vector number, saving all 15 general-purpose registers (`RAX`..`R15`), and passing `InterruptFrame` pointer in `RDI` to Rust dispatcher.
+  - `kernel/src/gdt.rs`: 64-bit GDT and Task State Segment (TSS). Implements 16-byte TSS descriptor in GDT, 104-byte TSS struct with `RSP0` and `IST1` (Double Fault) / `IST2` (NMI) stacks. Reloads GDT via `lgdt`, segments with `0x10`, and loads Task Register via `ltr` with selector `0x28`. Verifies `str` returns `0x28`.
+  - `kernel/src/idt.rs`: 256-entry Interrupt Descriptor Table. Configures 16-byte IDT descriptors for all vectors, binds Vector 8 (#DF) to `IST1`, binds Vector 3 (#BP) with `DPL = 3`, and loads IDTR via `lidt`.
+  - `kernel/src/apic.rs`: Disables legacy 8259 PIC (`0x21` / `0xA1`), enables Local APIC via `IA32_APIC_BASE` MSR (`0x1B`) and SVR register (`0x0F0`), zeroes Task Priority Register (TPR `0x080`), and initializes IOAPIC (`0xFEC00000`) masking redirection table entries. Configures Local APIC Timer for periodic countdown on Vector 32 (Divide by 16, Initial Count `0x80000`).
+  - `kernel/src/interrupts.rs`: Central Rust interrupt dispatcher. Handles `#BP` (Vector 3), tracks atomic `BREAKPOINT_COUNT`, handles Local APIC Timer (Vector 32), acknowledges with `apic::eoi()`, and tracks atomic `TIMER_TICKS`.
+  - `kernel/src/main.rs`: Executes comprehensive hardware initialization: sets up GDT/TSS, loads IDT, triggers `#BP` (`int3`) verifying software exception handling, starts APIC periodic timer, enables interrupts (`sti`), verifies 10/10 timer ticks, and cleanly disables interrupts (`cli`).
+- **Architectural References**:
+  - Intel SDM Vol. 3A §6.10: Interrupt Descriptor Table Register (IDTR).
+  - Intel SDM Vol. 3A §6.14.1: 64-Bit Mode IDT.
+  - Intel SDM Vol. 3A §6.14.2: 64-Bit Mode Stack Frame on Interrupt.
+  - Intel SDM Vol. 3A §6.14.5: Interrupt Stack Table (IST).
+  - Intel SDM Vol. 3A §7.7: Task Management in 64-Bit Mode (Table 7-2 64-Bit TSS Layout).
+  - Intel SDM Vol. 3A §8.2.3: TSS Descriptor in 64-Bit Mode.
+  - Intel SDM Vol. 3A §10.4: Local APIC (MSR 0x1B, TPR 0x080, EOI 0x0B0, SVR 0x0F0).
+  - Intel SDM Vol. 3A §10.5.4: APIC Timer (LVT Timer 0x320, Initial Count 0x380, Divide 0x3E0).
+  - Intel 82093AA I/O APIC Specification (IOREGSEL 0xFEC00000, IOWIN 0xFEC00010).
+- **Test Gate**:
+  - `tests/test_step1_core.sh`: Automated test running in headless QEMU, verifying GDT/TSS loading (`str == 0x28`), IDT loading, `#BP` software exception execution, Local APIC timer ticks 1..10, and exit status 33.
+  - `just test-step1`: Passes.
+  - `just test-all`: Passes all automated tests.

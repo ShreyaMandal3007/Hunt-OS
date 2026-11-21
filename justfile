@@ -19,6 +19,10 @@ debug:
 test:
 	make test-step0
 
+# Run Step 1 automated test (verifies GDT, TSS, IST, IDT, #BP exception, Local APIC timer ticks)
+test-step1:
+	make test-step1
+
 # Run tamper-evident visualizer test (verifies identical boots and avalanche effect on 1-byte flip)
 test-tamper:
 	make test-tamper

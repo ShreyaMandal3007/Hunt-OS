@@ -5,6 +5,11 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 use sha2::{Digest, Sha256};
 
+pub mod gdt;
+pub mod idt;
+pub mod apic;
+pub mod interrupts;
+
 /// COM1 16550 UART Ports
 const COM1_DATA: u16 = 0x3F8;
 const COM1_LSR: u16 = 0x3FD;
@@ -241,6 +246,56 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
 
     // 3. Render Boot Visualizer & Tamper-Evident Fingerprint
     render_fingerprint(&digest)?;
+
+    // 4. Initialize GDT, TSS, and IST stacks (Intel SDM Vol. 3A §7.7, §8.2.3)
+    gdt::init_gdt_and_tss()?;
+    serial_print("[GDT] 64-bit GDT & TSS initialized with IST stacks (TR verified)\n")?;
+
+    // 5. Initialize IDT and Exception Handlers (Intel SDM Vol. 3A §6.14.1)
+    idt::init_idt()?;
+    serial_print("[IDT] 256-entry IDT loaded via LIDT (Vector 8 uses IST1)\n")?;
+
+    // 6. Test Software Exception Handling via #BP (Breakpoint, INT 3)
+    // SAFETY: Triggering INT 3 to verify IDT exception dispatch.
+    unsafe {
+        asm!("int3", options(nomem, nostack, preserves_flags));
+    }
+    if interrupts::BREAKPOINT_COUNT.load(core::sync::atomic::Ordering::SeqCst) == 0 {
+        return Err("Breakpoint exception (#BP) was not caught by IDT");
+    }
+    serial_print("[TEST] Software exception #BP caught and verified\n")?;
+
+    // 7. Initialize APIC, disable legacy PIC, and start Local APIC Timer
+    apic::init_apic()?;
+    serial_print("[APIC] 8259 PIC disabled, Local APIC & IOAPIC enabled\n")?;
+
+    // Start periodic timer with 0x80000 initial count (~500,000 ticks)
+    apic::start_apic_timer(0x80000)?;
+    serial_print("[APIC] Periodic Local APIC Timer started on Vector 32\n")?;
+
+    // 8. Enable interrupts and verify timer ticks
+    serial_print("[APIC] Enabling interrupts (STI) and verifying 10 timer ticks...\n")?;
+    // SAFETY: Enabling interrupts to catch APIC timer ticks.
+    unsafe {
+        asm!("sti", options(nomem, nostack, preserves_flags));
+    }
+
+    // Wait until at least 10 timer ticks have fired
+    let mut timeout = 100_000_000usize;
+    while interrupts::TIMER_TICKS.load(core::sync::atomic::Ordering::SeqCst) < 10 {
+        core::hint::spin_loop();
+        timeout = match timeout.checked_sub(1) {
+            Some(t) => t,
+            None => return Err("Timed out waiting for Local APIC timer ticks"),
+        };
+    }
+
+    // Disable interrupts after test
+    // SAFETY: Disabling interrupts prior to handover/exit.
+    unsafe {
+        asm!("cli", options(nomem, nostack, preserves_flags));
+    }
+    serial_print("[APIC] 10/10 Local APIC Timer ticks verified successfully\n")?;
 
     serial_print("[K] 64-bit Rust kernel milestone reached successfully\n")?;
     Ok(())

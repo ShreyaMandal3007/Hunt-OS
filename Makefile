@@ -1,3 +1,4 @@
+export RUSTUP_TOOLCHAIN := nightly-2024-11-01
 CARGO ?= /home/smileyface/.rustup/toolchains/nightly-2024-11-01-x86_64-unknown-linux-gnu/bin/cargo
 CARGO_HOME ?= $(CURDIR)/.cargo-cache
 NASM ?= nasm
@@ -14,6 +15,7 @@ RUST_LIB := $(TARGET_DIR)/x86_64-unknown-none/debug/libhunt_kernel.a
 
 STAGE1_BIN := $(TARGET_DIR)/stage1.bin
 STAGE2_BIN := $(TARGET_DIR)/stage2.bin
+INTERRUPTS_OBJ := $(TARGET_DIR)/interrupts.o
 KERNEL_ELF64 := $(TARGET_DIR)/x86_64-hunt/debug/hunt_kernel_elf
 KERNEL_PADDED := $(TARGET_DIR)/kernel_padded.bin
 DISK_IMG := $(TARGET_DIR)/disk.img
@@ -22,7 +24,7 @@ MBR_BIN := $(TARGET_DIR)/mbr512.bin
 UEFI_BIN := $(TARGET_DIR)/x86_64-unknown-uefi/debug/hunt_uefi.efi
 UEFI_ESP := $(TARGET_DIR)/uefi_esp.img
 
-.PHONY: all build run debug test test-step0 test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
+.PHONY: all build run debug test test-step0 test-step1 test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
 
 all: build disk uefi
 
@@ -31,6 +33,9 @@ $(TARGET_DIR):
 
 $(BOOT_OBJ): boot/boot.asm | $(TARGET_DIR)
 	$(NASM) -f elf64 -o $(BOOT_OBJ) boot/boot.asm
+
+$(INTERRUPTS_OBJ): boot/interrupts.asm | $(TARGET_DIR)
+	$(NASM) -f elf64 -o $(INTERRUPTS_OBJ) boot/interrupts.asm
 
 $(RUST_LIB): Cargo.toml rust-toolchain.toml kernel/src/lib.rs
 	CARGO_HOME=$(CARGO_HOME) $(CARGO) build --target x86_64-unknown-none --lib
@@ -47,12 +52,12 @@ $(STAGE1_BIN): boot/stage1.asm | $(TARGET_DIR)
 $(STAGE2_BIN): boot/stage2.asm | $(TARGET_DIR)
 	$(NASM) -f bin -o $(STAGE2_BIN) boot/stage2.asm
 
-$(KERNEL_ELF64): Cargo.toml rust-toolchain.toml kernel/src/main.rs boot/linker.ld $(TARGET_JSON)
-	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf
+$(KERNEL_ELF64): Cargo.toml rust-toolchain.toml kernel/src/main.rs kernel/src/gdt.rs kernel/src/idt.rs kernel/src/apic.rs kernel/src/interrupts.rs boot/linker.ld $(TARGET_JSON) $(INTERRUPTS_OBJ)
+	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ)" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf
 	$(OBJCOPY) --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_stripped.elf
 
 $(KERNEL_PADDED): $(KERNEL_ELF64)
-	dd if=/dev/zero of=$(KERNEL_PADDED) bs=512 count=256 2>/dev/null
+	dd if=/dev/zero of=$(KERNEL_PADDED) bs=512 count=512 2>/dev/null
 	dd if=$(TARGET_DIR)/hunt_kernel_stripped.elf of=$(KERNEL_PADDED) conv=notrunc 2>/dev/null
 
 $(DISK_IMG): $(STAGE1_BIN) $(STAGE2_BIN) $(KERNEL_PADDED)
@@ -89,6 +94,10 @@ test-step0: disk $(MBR_BIN)
 	@chmod +x tests/test_step0.sh
 	@./tests/test_step0.sh
 
+test-step1: disk
+	@chmod +x tests/test_step1_core.sh
+	@./tests/test_step1_core.sh
+
 test-legacy: build
 	@chmod +x tests/test_step1.sh
 	@./tests/test_step1.sh
@@ -113,7 +122,7 @@ test-tamper: disk
 
 test: test-step0
 
-test-all: test-step0 test-custom test-uefi test-limine test-legacy test-tamper
+test-all: test-step0 test-step1 test-custom test-uefi test-limine test-legacy test-tamper
 
 clean:
 	rm -rf $(TARGET_DIR)
