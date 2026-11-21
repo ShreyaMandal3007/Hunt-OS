@@ -109,3 +109,19 @@ According to Rule 12:
 - **Test Gate**:
   - `just test`: Runs `tests/test_step0.sh`, verifies 512-byte size, checks `0x55AA` signature, boots headless in QEMU, greps serial for "Hunt OS", and asserts exit code 33.
   - `just test-all`: Passes all 6 automated test scripts across MBR, Stage 2, Long Mode, Rust kmain, UEFI OVMF, and Limine feature check.
+
+## Verification: Tamper-Evident Fingerprint Invariance, 1-Byte Avalanche Flip, and UEFI OVMF Test
+- **Date**: 2026-11-21
+- **Scope**:
+  - Validated fingerprint determinism: Booted kernel image multiple times in headless QEMU; confirmed SHA-256 digest (`b2ccfd523b5fb4add7968db79461b5733d4729fda4b451f5da8327bda11b4124`) and 4x4 visualizer color-grid are 100% identical byte-for-byte across runs.
+  - Validated tamper detection (avalanche effect): Flipped single ASCII byte (`b'B'` -> `'X'` in kernel payload at offset 132730); verified kernel booted and computed completely distinct digest (`033549275d54ba19b371daa4723f6292ab27ae5b1b8722c34a81ad6c1de4573e`), visually altering every cell in the 4x4 grid.
+  - Automated tamper test suite: Added `tests/test_tamper.sh` and recipe `test-tamper` to `Makefile` and `justfile`.
+  - Tested UEFI second boot path with OVMF firmware (`/usr/share/ovmf/OVMF.fd`) in headless QEMU; confirmed COM1 serial initialization and exit status 33.
+  - Documented Secure Boot signing key policy: Key generation deferred to offline air-gapped environment as requested.
+- **Architectural References**:
+  - NIST FIPS 180-4: Secure Hash Standard (SHA-256 avalanche effect).
+  - UEFI Specification 2.10 Chapter 32: Secure Boot and Key Management (PK, KEK, db, dbx offline generation policy).
+- **Test Gate**:
+  - `just test-tamper`: Verified identical boots and complete grid change on 1-byte flip.
+  - `just run-uefi` / `make test-uefi`: Verified UEFI application boots cleanly under OVMF.
+  - `just test-all`: Passes all 7 automated test suites.

@@ -19,7 +19,11 @@ debug:
 test:
 	make test-step0
 
-# Run all automated test suites (Step 0, Step 1 custom stages, UEFI, Limine, Multiboot)
+# Run tamper-evident visualizer test (verifies identical boots and avalanche effect on 1-byte flip)
+test-tamper:
+	make test-tamper
+
+# Run all automated test suites (Step 0, Step 1 custom stages, UEFI, Limine, Multiboot, Tamper)
 test-all:
 	make test-all
 

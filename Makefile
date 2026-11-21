@@ -22,7 +22,7 @@ MBR_BIN := $(TARGET_DIR)/mbr512.bin
 UEFI_BIN := $(TARGET_DIR)/x86_64-unknown-uefi/debug/hunt_uefi.efi
 UEFI_ESP := $(TARGET_DIR)/uefi_esp.img
 
-.PHONY: all build run debug test test-step0 test-custom test-uefi test-limine test-legacy test-all clean disk uefi
+.PHONY: all build run debug test test-step0 test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
 
 all: build disk uefi
 
@@ -107,9 +107,13 @@ test-uefi: uefi
 test-limine:
 	CARGO_HOME=$(CARGO_HOME) $(CARGO) check --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --features limine
 
+test-tamper: disk
+	@chmod +x tests/test_tamper.sh
+	@./tests/test_tamper.sh
+
 test: test-step0
 
-test-all: test-step0 test-custom test-uefi test-limine test-legacy
+test-all: test-step0 test-custom test-uefi test-limine test-legacy test-tamper
 
 clean:
 	rm -rf $(TARGET_DIR)
