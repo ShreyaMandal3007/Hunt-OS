@@ -150,3 +150,61 @@ According to Rule 12:
   - `tests/test_step1_core.sh`: Automated test running in headless QEMU, verifying GDT/TSS loading (`str == 0x28`), IDT loading, `#BP` software exception execution, Local APIC timer ticks 1..10, and exit status 33.
   - `just test-step1`: Passes.
   - `just test-all`: Passes all automated tests.
+
+## Phase 1 - Step 5 (Early Milestone): Capability Security Engine & Adversarial Isolation Suite
+- **Date**: 2026-11-21
+- **Scope**:
+  - `kernel/src/capability.rs`: Implemented core object-capability security engine:
+    - 128-bit aligned `Capability` descriptors cache-aligned to 16 bytes.
+    - Bitmask rights checking (`READ`, `WRITE`, `EXECUTE`, `GRANT`, `MINT`, `REVOKE`).
+    - Fixed 256-slot `CNode` with strict index validation.
+    - Strict `mint` rights attenuation invariant: `(new_rights & !src.rights) == 0`.
+    - Capability Derivation Tree (CDT) tracking parent slots with bounded recursion (`depth <= 32`).
+    - Transitive cascading revocation: revoking an ancestor capability zeroizes all derived descendants.
+    - `copy_cap` enforcing `GRANT` right to prevent unauthorized capability delegation.
+    - `move_cap` updating CDT parent references upon slot relocation.
+    - Defense-in-depth zeroization using volatile writes (`core::ptr::write_volatile`) preventing compiler dead store elimination (CWE-14).
+    - Immutable badging invariant: preventing badge tampering/spoofing on already-badged endpoints.
+  - `kernel/src/capability.rs` (`run_capability_adversary_tests`): Malicious adversarial test harness executing 6 attacks during boot:
+    - Attack 1: Unauthorized Rights Escalation (denied via `RightsEscalation` and `MissingMintRight`).
+    - Attack 2: Transitive Revocation Bypass (4-level derivation tree invalidated upon root revocation).
+    - Attack 3: Confused Deputy & Unauthorized Delegation (denied via `MissingGrantRight` and `BadgeImmutable`).
+    - Attack 4: Out-of-Bounds Slot Index & Integer Boundary Attacks (`usize::MAX`, slot 256, slot 1000 rejected via `InvalidSlot`).
+    - Attack 5: Ambient Authority Escape & Empty Slot Access (denied via `SlotEmpty`).
+    - Attack 6: Use-After-Free & Residual State Extraction (verified volatile zeroization).
+  - `tests/test_capability.sh`: Automated headless QEMU test checking all 6 attack denials and exit status 33.
+  - `docs/UNSAFE.md`: Logged `UNSAFE-0008` for volatile zeroization.
+- **Architectural References**:
+  - Intel SDM Vol. 3A §3.4.5 & §3.5: Memory and Data Structures.
+  - Common Weakness Enumeration (CWE): CWE-14 (Compiler Removal of Code to Clear Buffers), CWE-276 (Incorrect Default Permissions), CWE-284 (Improper Access Control).
+  - Miller, Mark S. "Robust Composition: Towards a Unified Approach to Access Control and Concurrency Control" (Object-Capability Security Invariants).
+- **Test Gate**:
+  - `make test-capability` / `just test-capability`: Passes all 6 attack vectors and returns code 33.
+  - `make test-all` / `just test-all`: Passes all 8 automated test suites.
+
+## Phase 2 - Step 2: Driver Architecture, Device Registry, USB Firewall & Security Milestone
+- **Date**: 2026-11-21
+- **Scope**:
+  - `kernel/src/drivers/registry.rs`: Capability-gated device registry ensuring zero ambient authority. Hardware devices cannot initialize or perform I/O without presenting an unforgeable capability (`IOPort`, `PhysicalFrame`, `IrqHandler`).
+  - `kernel/src/drivers/ps2.rs`: Intel 8042 PS/2 controller, Set 1 keyboard scancode parser, and 3-byte mouse packet parser with strict countdown timeouts on status flags.
+  - `kernel/src/drivers/serial.rs` & `rtc.rs`: 16550 UART serial driver and Motorola MC146818A CMOS RTC driver with bounded UIP polling loops.
+  - `kernel/src/drivers/framebuffer.rs`: Linear GOP/VESA framebuffer driver and VGA fallback with kernel-drawn hardware indicator.
+  - `kernel/src/drivers/storage/`: AHCI SATA and NVMe storage controller drivers with command structures and bounded status polling timeouts.
+  - `kernel/src/drivers/pci.rs`: PCI configuration space enumeration (ports `0xCF8`/`0xCFC`) and boot-time cryptographic audit against an Ed25519-signed known-good whitelist manifest using `ed25519-dalek`.
+  - `kernel/src/drivers/usb/firewall.rs` & `xhci.rs`: USB 3.0 xHCI controller and strict USB Firewall. Enforces descriptor whitelist (HID Keyboard, HID Mouse, Mass Storage allowed; unknown classes, Vendor-Specific `0xFF`, and BadUSB payloads blocked).
+  - `kernel/src/drivers/iommu.rs`: Intel VT-d & AMD-Vi subsystem. ACPI DMAR detection and isolated per-device `DmaWindow` table. Time-boxed and shipped with translation disabled by default behind a documented runtime capability toggle.
+  - `kernel/src/drivers/net/`: virtio-net and Intel e1000 Gigabit Ethernet drivers with bounded descriptor processing loops.
+  - `kernel/src/drivers/privacy.rs`: Hardware privacy subsystem denying camera (USB Video `0x0E`) and microphone (USB Audio `0x01`) access by default, and rendering an un-spoofable kernel indicator.
+  - `kernel/src/drivers/fuzz.rs`: In-kernel fuzzing suite testing USB descriptors, PS/2 scancodes/mouse packets, PCI config, AHCI FIS, NVMe CQE, VirtIO net, and e1000 descriptors.
+  - `tests/test_drivers.sh`: Automated test in headless QEMU verifying capability gating, Ed25519 PCI audit, fuzzing, and the milestone: keyboard and mouse work and an unknown USB device is blocked.
+- **Architectural References**:
+  - Intel 8042 Keyboard Controller Spec; IBM PS/2 Technical Reference.
+  - PCI Local Bus Specification 3.0.
+  - RFC 8032: Edwards-Curve Digital Signature Algorithm (Ed25519).
+  - Universal Serial Bus (USB) Specification Rev 2.0 / 3.2; USB HID Specification 1.11.
+  - Intel Virtualization Technology for Directed I/O (VT-d) Spec Rev 4.1.
+  - NVM Express Base Specification 1.4c; Serial ATA AHCI Specification 1.3.1.
+  - OASIS VirtIO Specification Version 1.1; Intel 8254x Ethernet Controller Manual.
+- **Test Gate**:
+  - `make test-drivers` / `just test-drivers`: Passes all checks with exit code 33.
+  - `make test-all` / `just test-all`: Passes all 9 automated test suites.

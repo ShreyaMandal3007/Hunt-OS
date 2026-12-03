@@ -9,6 +9,9 @@ pub mod gdt;
 pub mod idt;
 pub mod apic;
 pub mod interrupts;
+pub mod capability;
+pub mod crypto;
+pub mod drivers;
 
 /// COM1 16550 UART Ports
 const COM1_DATA: u16 = 0x3F8;
@@ -296,6 +299,12 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
         asm!("cli", options(nomem, nostack, preserves_flags));
     }
     serial_print("[APIC] 10/10 Local APIC Timer ticks verified successfully\n")?;
+
+    // 9. Run Capability Engine Adversarial Isolation Tests
+    capability::run_capability_adversary_tests()?;
+
+    // 10. Initialize Drivers Subsystem & Verify Driver Milestone
+    drivers::init_drivers_and_run_milestone()?;
 
     serial_print("[K] 64-bit Rust kernel milestone reached successfully\n")?;
     Ok(())

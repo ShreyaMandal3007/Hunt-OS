@@ -23,6 +23,14 @@ test:
 test-step1:
 	make test-step1
 
+# Run Capability Isolation Adversary test (verifies 6 attack vectors thwarted)
+test-capability:
+	make test-capability
+
+# Run Driver Subsystem & Security Milestone test (verifies keyboard/mouse work and unknown USB blocked)
+test-drivers:
+	make test-drivers
+
 # Run tamper-evident visualizer test (verifies identical boots and avalanche effect on 1-byte flip)
 test-tamper:
 	make test-tamper

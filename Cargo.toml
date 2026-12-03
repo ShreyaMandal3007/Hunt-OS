@@ -22,6 +22,7 @@ limine = ["dep:limine"]
 
 [dependencies]
 sha2 = { version = "0.10.8", default-features = false, features = ["force-soft"] }
+ed25519-dalek = { version = "2.1", default-features = false }
 limine = { version = "0.5.0", optional = true }
 
 [target.'cfg(target_os = "uefi")'.dependencies]

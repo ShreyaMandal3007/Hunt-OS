@@ -12,3 +12,6 @@ This file logs and justifies every usage of `unsafe` in Hunt OS according to Rul
 | UNSAFE-0005 | `kernel/src/idt.rs` | `init_idt` | Populate 256 IDT descriptors and load IDTR via `lidt` | Intel SDM Vol 3A §6.10, §6.14.1 |
 | UNSAFE-0006 | `kernel/src/apic.rs` | `init_apic` / `start_apic_timer` / `eoi` | Access Local APIC MMIO (0xFEE00000), IOAPIC MMIO (0xFEC00000), `IA32_APIC_BASE` MSR (0x1B), and disable 8259 PIC | Intel SDM Vol 3A §10.4, §10.5.4, §10.8.5; Intel 82093AA I/O APIC Spec |
 | UNSAFE-0007 | `kernel/src/main.rs` | `int3`, `sti`, `cli` | Software breakpoint exception test (`int3`), enable interrupts (`sti`), disable interrupts (`cli`) | Intel SDM Vol 2A (INT 3, STI, CLI); Intel SDM Vol 3A §6.14.2 |
+| UNSAFE-0008 | `kernel/src/capability.rs` | `Capability::zeroize` | Volatile memory writes and byte clearing to eliminate residual capability credentials and prevent compiler dead store elimination | CWE-14; CERT C MEM03-C; SEI CERT Rust |
+| UNSAFE-0009 | `kernel/src/drivers/pci.rs` | `outl` / `inl` PCI config port I/O | Access PCI configuration mechanism #1 (ports 0xCF8, 0xCFC) | PCI Local Bus Spec 3.0; Intel SDM Vol 2B, IN/OUT |
+| UNSAFE-0010 | `kernel/src/drivers/framebuffer.rs` | `put_pixel` / `draw_privacy_indicator` | Volatile writes to linear framebuffer / VGA buffer for tamper-evident indicator | Intel SDM Vol 3A §9.1; UEFI GOP Spec |

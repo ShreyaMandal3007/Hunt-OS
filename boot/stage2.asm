@@ -79,7 +79,7 @@ stage2_entry:
 ; Loads in 8 chunks of 64 sectors (32 KB) to 0x10000..0x50000
 ; ----------------------------------------------------------------------------
 load_kernel_from_disk:
-    mov cx, 8                   ; 8 chunks of 64 sectors = 512 sectors (256 KB)
+    mov cx, 16                  ; 16 chunks of 64 sectors = 1024 sectors (512 KB)
     mov word [dap_kernel.segment], 0x1000  ; Start segment (phys 0x10000)
     mov dword [dap_kernel.lba], 33         ; Start LBA 33
     mov dword [dap_kernel.lba + 4], 0
@@ -321,7 +321,7 @@ long_mode_entry:
     mov qword [0x5018], 0               ; framebuffer
     mov qword [0x5020], 0               ; acpi_rsdp
     mov qword [0x5028], 0x100000        ; kernel_phys
-    mov qword [0x5030], 262144          ; kernel_size (256 KB)
+    mov qword [0x5030], 524288          ; kernel_size (512 KB)
 
     ; ------------------------------------------------------------------------
     ; Parse ELF64 Binary loaded at physical 0x10000

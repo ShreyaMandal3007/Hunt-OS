@@ -1,4 +1,5 @@
 export RUSTUP_TOOLCHAIN := nightly-2024-11-01
+export CARGO_CFG_CURVE25519_DALEK_BACKEND := serial
 CARGO ?= /home/smileyface/.rustup/toolchains/nightly-2024-11-01-x86_64-unknown-linux-gnu/bin/cargo
 CARGO_HOME ?= $(CURDIR)/.cargo-cache
 NASM ?= nasm
@@ -24,7 +25,7 @@ MBR_BIN := $(TARGET_DIR)/mbr512.bin
 UEFI_BIN := $(TARGET_DIR)/x86_64-unknown-uefi/debug/hunt_uefi.efi
 UEFI_ESP := $(TARGET_DIR)/uefi_esp.img
 
-.PHONY: all build run debug test test-step0 test-step1 test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
+.PHONY: all build run debug test test-step0 test-step1 test-capability test-drivers test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
 
 all: build disk uefi
 
@@ -38,7 +39,7 @@ $(INTERRUPTS_OBJ): boot/interrupts.asm | $(TARGET_DIR)
 	$(NASM) -f elf64 -o $(INTERRUPTS_OBJ) boot/interrupts.asm
 
 $(RUST_LIB): Cargo.toml rust-toolchain.toml kernel/src/lib.rs
-	CARGO_HOME=$(CARGO_HOME) $(CARGO) build --target x86_64-unknown-none --lib
+	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="--cfg curve25519_dalek_backend=\"serial\"" $(CARGO) build --target x86_64-unknown-none --lib
 
 $(KERNEL_ELF): $(BOOT_OBJ) $(RUST_LIB) boot/linker_multiboot.ld
 	$(LD) -n -T boot/linker_multiboot.ld -o $(KERNEL_ELF) $(BOOT_OBJ) $(RUST_LIB)
@@ -52,12 +53,12 @@ $(STAGE1_BIN): boot/stage1.asm | $(TARGET_DIR)
 $(STAGE2_BIN): boot/stage2.asm | $(TARGET_DIR)
 	$(NASM) -f bin -o $(STAGE2_BIN) boot/stage2.asm
 
-$(KERNEL_ELF64): Cargo.toml rust-toolchain.toml kernel/src/main.rs kernel/src/gdt.rs kernel/src/idt.rs kernel/src/apic.rs kernel/src/interrupts.rs boot/linker.ld $(TARGET_JSON) $(INTERRUPTS_OBJ)
-	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ)" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf
+$(KERNEL_ELF64): Cargo.toml rust-toolchain.toml kernel/src/main.rs kernel/src/gdt.rs kernel/src/idt.rs kernel/src/apic.rs kernel/src/interrupts.rs kernel/src/capability.rs kernel/src/crypto/mod.rs kernel/src/drivers/mod.rs boot/linker.ld $(TARGET_JSON) $(INTERRUPTS_OBJ)
+	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\"" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf
 	$(OBJCOPY) --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_stripped.elf
 
 $(KERNEL_PADDED): $(KERNEL_ELF64)
-	dd if=/dev/zero of=$(KERNEL_PADDED) bs=512 count=512 2>/dev/null
+	dd if=/dev/zero of=$(KERNEL_PADDED) bs=512 count=1024 2>/dev/null
 	dd if=$(TARGET_DIR)/hunt_kernel_stripped.elf of=$(KERNEL_PADDED) conv=notrunc 2>/dev/null
 
 $(DISK_IMG): $(STAGE1_BIN) $(STAGE2_BIN) $(KERNEL_PADDED)
@@ -69,7 +70,7 @@ $(MBR_BIN): $(STAGE1_BIN)
 	cp $(STAGE1_BIN) $(MBR_BIN)
 
 $(UEFI_BIN): Cargo.toml rust-toolchain.toml kernel/src/uefi_main.rs
-	CARGO_HOME=$(CARGO_HOME) $(CARGO) build --target x86_64-unknown-uefi --bin hunt_uefi
+	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="--cfg curve25519_dalek_backend=\"serial\"" $(CARGO) build --target x86_64-unknown-uefi --bin hunt_uefi
 
 $(UEFI_ESP): $(UEFI_BIN)
 	dd if=/dev/zero of=$(UEFI_ESP) bs=1M count=32 2>/dev/null
@@ -98,6 +99,14 @@ test-step1: disk
 	@chmod +x tests/test_step1_core.sh
 	@./tests/test_step1_core.sh
 
+test-capability: disk
+	@chmod +x tests/test_capability.sh
+	@./tests/test_capability.sh
+
+test-drivers: disk
+	@chmod +x tests/test_drivers.sh
+	@./tests/test_drivers.sh
+
 test-legacy: build
 	@chmod +x tests/test_step1.sh
 	@./tests/test_step1.sh
@@ -114,7 +123,7 @@ test-uefi: uefi
 	@./tests/test_uefi.sh
 
 test-limine:
-	CARGO_HOME=$(CARGO_HOME) $(CARGO) check --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --features limine
+	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="--cfg curve25519_dalek_backend=\"serial\"" $(CARGO) check --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --features limine
 
 test-tamper: disk
 	@chmod +x tests/test_tamper.sh
@@ -122,7 +131,7 @@ test-tamper: disk
 
 test: test-step0
 
-test-all: test-step0 test-step1 test-custom test-uefi test-limine test-legacy test-tamper
+test-all: test-step0 test-step1 test-capability test-drivers test-custom test-uefi test-limine test-legacy test-tamper
 
 clean:
 	rm -rf $(TARGET_DIR)
