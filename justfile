@@ -31,6 +31,14 @@ test-capability:
 test-drivers:
 	make test-drivers
 
+# Run Filesystem, FDE, Shamir & Duress Boot Milestone test (boots Real or Decoy by passphrase)
+test-fs:
+	make test-fs
+
+# Run 100x QEMU Power-Cut LFS crash-consistency test
+test-powercut:
+	make test-powercut
+
 # Run tamper-evident visualizer test (verifies identical boots and avalanche effect on 1-byte flip)
 test-tamper:
 	make test-tamper

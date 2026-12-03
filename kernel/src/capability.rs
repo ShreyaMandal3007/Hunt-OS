@@ -32,6 +32,7 @@ pub enum CapabilityType {
     IOPort = 0x08,
     IrqHandler = 0x09,
     Network = 0x0A,
+    File = 0x0B,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

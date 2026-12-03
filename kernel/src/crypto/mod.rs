@@ -1,11 +1,43 @@
 // ============================================================================
 // Hunt OS - Cryptography Subsystem
-// Strict Rule 6: Audited crates only (ed25519-dalek, sha2).
-// Official RFC 8032 and NIST FIPS 180-4 test vector verification.
+// Strict Rule 6: Audited crates only (`sha2`, `ed25519-dalek`, `chacha20poly1305`, `argon2`, `zeroize`).
+// Official RFC 8032, RFC 8439, RFC 9106, and NIST FIPS 180-4 test vector verification.
 // ============================================================================
+
+pub mod fde;
+pub mod shamir;
+pub mod duress;
+pub mod csprng;
+pub mod locked_keys;
+pub mod hw_mem_enc;
+pub mod dudect;
+pub mod vectors;
 
 use ed25519_dalek::{Signature, VerifyingKey, Verifier};
 use crate::serial_print;
+
+/// Run complete Hunt OS cryptographic verification suite:
+/// - Hardware Memory Encryption (AMD SME / Intel TME)
+/// - RAM-only non-pageable keys + shutdown wipe verification
+/// - RDRAND + RDTSC Jitter CSPRNG via ChaCha20Rng DRBG
+/// - Official RFC / NIST / Wycheproof vectors across all primitives
+/// - Dudect-style constant-time timing checks
+pub fn run_full_cryptographic_audit() -> Result<(), &'static str> {
+    serial_print("\n[CRYPTO-AUDIT] ==================================================\n")?;
+    serial_print("[CRYPTO-AUDIT]   HUNT OS AUDITED CRYPTOGRAPHY & SIDE-CHANNEL GATE \n")?;
+    serial_print("[CRYPTO-AUDIT] ==================================================\n")?;
+
+    hw_mem_enc::init_hardware_memory_encryption()?;
+    locked_keys::verify_locked_keys_subsystem()?;
+    csprng::verify_csprng_subsystem()?;
+    vectors::run_all_official_crypto_vectors()?;
+    dudect::run_dudect_constant_time_checks()?;
+
+    serial_print("[CRYPTO-AUDIT] ==================================================\n")?;
+    serial_print("[CRYPTO-AUDIT]   ALL CRYPTO PRIMITIVES, DRBG & DUDECT PASSED     \n")?;
+    serial_print("[CRYPTO-AUDIT] ==================================================\n")?;
+    Ok(())
+}
 
 /// Official RFC 8032 Ed25519 Test Vector 1 (Empty Message)
 pub fn verify_rfc8032_ed25519_vectors() -> Result<(), &'static str> {

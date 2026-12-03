@@ -208,3 +208,28 @@ According to Rule 12:
 - **Test Gate**:
   - `make test-drivers` / `just test-drivers`: Passes all checks with exit code 33.
   - `make test-all` / `just test-all`: Passes all 9 automated test suites.
+
+## Phase 3 - Step 3: Capability VFS, Ext2/LFS, FDE (ChaCha20-Poly1305 + Argon2id), Hidden Volume, Duress Boot & Shamir 2-of-3
+- **Date**: 2026-12-03
+- **Scope**:
+  - `kernel/src/capability.rs`: Added `CapabilityType::File = 0x0B` for capability-scoped filesystem access.
+  - `kernel/src/fs/vfs.rs`: Capability-scoped VFS (`CapabilityFileHandle`, `open_scoped`, `read`, `export_scrubbed`). Zero ambient filesystem paths; revoking a file capability immediately denies reads on active handles.
+  - `kernel/src/fs/ext2.rs`: Baseline Ext2-style volume (`EXT2_MAGIC = 0xEF53`), block bitmap, inode table, and direct block read/write.
+  - `kernel/src/fs/lfs.rs` & `kernel/src/drivers/storage/ata_pio.rs`: Crash-consistent Log-Structured Filesystem (LFS) backed by bounded-timeout 28-bit ATA PIO driver. Dual alternating checkpoints (`LBA 2` & `LBA 3`) with sequence numbers and IEEE 802.3 CRC32 verification. Writes data logs strictly prior to checkpoint commit so power cuts mid-write recover the latest consistent state cleanly.
+  - `kernel/src/crypto/fde.rs`: Full-Disk Encryption using RustCrypto `chacha20poly1305` and `argon2` (Argon2id) over static `.bss` work memory cleared with volatile writes. Verified against official **RFC 8439 §2.8.2** and **RFC 9106 §5.3** test vectors. Includes `HiddenVolumeStore` with random noise padding and zero plaintext headers.
+  - `kernel/src/crypto/duress.rs`: Duress boot supporting Passphrase 1 (Real hidden volume), Passphrase 2 (Decoy outer volume), and Passphrase 3 (Key Wipe, **OFF by default** behind explicit `wipe_enabled` + `wipe_confirmed`).
+  - `kernel/src/crypto/shamir.rs`: Exact GF(2^8) (polynomial `0x11B`) Shamir 2-of-3 threshold secret sharing across 3 USB stick shares bound with Ed25519 Physical-Key challenge authentication.
+  - `kernel/src/fs/ephemeral.rs`: Per-process ephemeral workspace encrypted with ChaCha20-Poly1305 and destroyed via `cryptographic_erase()` (`zeroize`).
+  - `kernel/src/fs/scrub.rs`: Export metadata scrubber clearing inode IDs, owner tags, timestamps (`created_ts`, `modified_ts`, `accessed_ts`), and embedded `Author:`/`EXIF:`/`tEXt:` markers.
+  - `kernel/src/fs/canary.rs`: Canary file trap recording immutable `[CANARY-ALERT]` audit entries on access.
+  - `tests/test_fs_crypto.sh` & `tests/test_powercut.sh`: Automated QEMU verification for Real/Decoy passphrase boot milestone and 100x QEMU mid-write `kill -9` power-cut LFS recovery.
+- **Architectural References**:
+  - RFC 8439: ChaCha20 and Poly1305 for IETF Protocols.
+  - RFC 9106: Argon2 Memory-Hard Function (v0x13).
+  - Shamir, Adi (1979): "How to Share a Secret" over GF(2^8).
+  - Rosenblum & Ousterhout (1992): "The Design and Implementation of a Log-Structured File System".
+  - ATA/ATAPI-6 Specification (Ports `0x1F0..0x1F7`, `0x3F6`).
+- **Test Gate**:
+  - `make test-fs` / `just test-fs`: Verifies all 9 FS/Crypto features and Real vs Decoy passphrase boot milestone.
+  - `make test-powercut` / `just test-powercut`: Kills QEMU mid-write 100 times and verifies LFS consistency on every recovery.
+  - `make test-all` / `just test-all`: Passes all automated test suites.

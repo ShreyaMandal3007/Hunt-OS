@@ -12,6 +12,7 @@ pub mod interrupts;
 pub mod capability;
 pub mod crypto;
 pub mod drivers;
+pub mod fs;
 
 /// COM1 16550 UART Ports
 const COM1_DATA: u16 = 0x3F8;
@@ -306,6 +307,16 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
     // 10. Initialize Drivers Subsystem & Verify Driver Milestone
     drivers::init_drivers_and_run_milestone()?;
 
+    // 11. Run Audited Cryptography, CSPRNG/DRBG, SME/TME, Dudect & Vector Gate
+    crypto::run_full_cryptographic_audit()?;
+
+    // 12. Initialize Filesystem, Full-Disk Encryption, Shamir & Duress Boot
+    fs::init_crypto_and_fs_subsystem()?;
+
+    // 13. Zeroize all RAM-pinned cryptographic keys prior to clean shutdown/exit
+    crypto::locked_keys::zeroize_all_keys_on_shutdown();
+    serial_print("[KEYS] Shutdown zeroization scrub completed\n")?;
+
     serial_print("[K] 64-bit Rust kernel milestone reached successfully\n")?;
     Ok(())
 }
@@ -330,6 +341,7 @@ fn panic(info: &PanicInfo) -> ! {
     unsafe {
         asm!("cli", options(nomem, nostack));
     }
+    crypto::locked_keys::zeroize_all_keys_on_shutdown();
     let _ = serial_print("[K] Kernel Panic encountered: ");
     if let Some(loc) = info.location() {
         let _ = serial_print(loc.file());

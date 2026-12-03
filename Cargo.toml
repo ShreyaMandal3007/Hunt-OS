@@ -22,7 +22,20 @@ limine = ["dep:limine"]
 
 [dependencies]
 sha2 = { version = "0.10.8", default-features = false, features = ["force-soft"] }
+blake2 = { version = "0.10.6", default-features = false }
+blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
 ed25519-dalek = { version = "2.1", default-features = false }
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+chacha20poly1305 = { version = "0.10.1", default-features = false }
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "zeroize"] }
+argon2 = { version = "0.5.3", default-features = false }
+hkdf = { version = "0.12.4", default-features = false }
+rand_core = { version = "0.6.4", default-features = false }
+rand_chacha = { version = "0.3.1", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+zeroize = { version = "=1.8.1", default-features = false }
+zeroize_derive = { version = "=1.4.2" }
+base64ct = { version = "=1.6.0", default-features = false }
 limine = { version = "0.5.0", optional = true }
 
 [target.'cfg(target_os = "uefi")'.dependencies]
