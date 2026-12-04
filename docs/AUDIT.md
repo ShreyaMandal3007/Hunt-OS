@@ -309,3 +309,10 @@ According to Rule 12:
   - Stripped kernel ELF (`--release`, `opt-level = "s"`): `670,704 bytes` (`655.0 KiB < 1 MiB`).
   - Base ISO without Tor (`target/hunt_base_no_tor.iso`): `921,600 bytes` (`0.88 MiB < 50 MiB`).
   - Cold QEMU boot-to-`[SHELL]`: `0.767 s` (`< 1.000 s`).
+
+## Phase 8 - Reproducible Builds, Signed ISO/USB Releases, Documentation Suite & Disclosure Policy
+- **Date**: 2026-12-04
+- **Scope**:
+  - `Makefile` & `tests/test_reproducible.sh` (`just test-repro`): Pinned `LC_ALL=C`, `TZ=UTC`, `SOURCE_DATE_EPOCH=1733270400`, `--remap-path-prefix` across kernel & userland targets, and clean double-build SHA-256 verification enforced in `.github/workflows/ci.yml` (`reproducible-and-signed-release` job).
+  - `tools/sign_release.py` & `tests/test_release_signing.sh` (`just sign-release`, `just test-release`): Packages and signs `hunt-os-base-no-tor.iso`, `hunt-os-usb-raw.img`, and `SHA256SUMS` with RFC 8032 Ed25519 signatures plus 1-byte tamper rejection tests; published hashes in `docs/RELEASE_HASHES.md`.
+  - Documentation suite: `docs/ARCHITECTURE.md`, finalized v1.0 `docs/CAPABILITIES.md`, `docs/SDK.md`, `docs/USER_MANUAL.md`, `docs/HARDWARE_TEST_LOG.md`, and root `SECURITY.md` with 90-day coordinated disclosure SLAs and scope boundaries.

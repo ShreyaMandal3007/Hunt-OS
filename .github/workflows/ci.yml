@@ -84,3 +84,52 @@ jobs:
       - name: Run Continuous Soak Smoke Gate (PR verification before Nightly 24h Soak)
         run: |
           SOAK_SECONDS=10 just soak-24h
+
+  reproducible-and-signed-release:
+    name: Reproducible Bit-Identical Builds & Signed ISO/USB Release Verification
+    runs-on: ubuntu-latest
+    needs: [unit-regression-unsafe-formal, qemu-integration-stress-and-perf]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm lld
+
+      - name: Install Rust Nightly (pinned 2024-11-01)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: nightly-2024-11-01
+          targets: x86_64-unknown-none
+          components: rust-src,llvm-tools-preview
+
+      - name: Install Just runner
+        uses: extractions/setup-just@v4
+
+      - name: Install Python cryptography for Ed25519 signature verification
+        run: |
+          python3 -m pip install --no-cache-dir cryptography
+
+      - name: Verify Bit-Identical Reproducible Builds (2 Clean Builds)
+        run: |
+          just test-repro
+
+      - name: Sign Release ISO/USB Images & Verify SHA256SUMS + Ed25519 Signatures
+        run: |
+          just sign-release
+          just test-release
+
+      - name: Upload Signed Release Artifacts & Hashes
+        uses: actions/upload-artifact@v4
+        with:
+          name: hunt-os-signed-release
+          path: |
+            target/release/hunt-os-base-no-tor.iso
+            target/release/hunt-os-base-no-tor.iso.ed25519.sig
+            target/release/hunt-os-usb-raw.img
+            target/release/hunt-os-usb-raw.img.ed25519.sig
+            target/release/SHA256SUMS
+            target/release/SHA256SUMS.ed25519.sig
+            target/release/RELEASE_PUBLIC_KEY.ed25519.json

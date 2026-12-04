@@ -1,7 +1,11 @@
 export RUSTUP_TOOLCHAIN := nightly-2024-11-01
 export CARGO_CFG_CURVE25519_DALEK_BACKEND := serial
+export LC_ALL := C
+export TZ := UTC
+export SOURCE_DATE_EPOCH ?= 1733270400
 CARGO ?= /home/smileyface/.rustup/toolchains/nightly-2024-11-01-x86_64-unknown-linux-gnu/bin/cargo
 CARGO_HOME ?= $(CURDIR)/.cargo-cache
+REMAP_FLAGS := --remap-path-prefix=$(CURDIR)=/hunt-os --remap-path-prefix=$(CARGO_HOME)=/cargo-home
 NASM ?= nasm
 LD ?= ld
 OBJCOPY ?= objcopy
@@ -25,7 +29,7 @@ MBR_BIN := $(TARGET_DIR)/mbr512.bin
 UEFI_BIN := $(TARGET_DIR)/x86_64-unknown-uefi/debug/hunt_uefi.efi
 UEFI_ESP := $(TARGET_DIR)/uefi_esp.img
 
-.PHONY: all build run run-gui run-tpm debug iso test test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-hardening test-unit test-stress test-perf soak-24h test-powercut test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
+.PHONY: all build run run-gui run-tpm debug iso sign-release pre-publish-check test test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-hardening test-unit test-stress test-perf soak-24h test-powercut test-hw-matrix test-repro test-release test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
 
 all: build disk uefi
 
@@ -39,7 +43,7 @@ $(INTERRUPTS_OBJ): boot/interrupts.asm | $(TARGET_DIR)
 	$(NASM) -f elf64 -o $(INTERRUPTS_OBJ) boot/interrupts.asm
 
 $(RUST_LIB): Cargo.toml rust-toolchain.toml kernel/src/lib.rs
-	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="--cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target x86_64-unknown-none --lib
+	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target x86_64-unknown-none --lib --offline
 
 $(KERNEL_ELF): $(BOOT_OBJ) $(RUST_LIB) boot/linker_multiboot.ld
 	$(LD) -n -T boot/linker_multiboot.ld -o $(KERNEL_ELF) $(BOOT_OBJ) $(RUST_LIB)
@@ -56,14 +60,14 @@ $(STAGE2_BIN): boot/stage2.asm | $(TARGET_DIR)
 USER_HAPP := $(TARGET_DIR)/hello_app.happ
 
 $(USER_HAPP): userland/libc_lite/src/lib.rs userland/hello_app/src/main.rs userland/anomaly_service/src/main.rs userland/anomaly_service/src/weights.rs userland/user.ld tools/sign_happ.py | $(TARGET_DIR)
-	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/hello_app/Cargo.toml --target x86_64-unknown-none --release --offline
+	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/hello_app/Cargo.toml --target x86_64-unknown-none --release --offline
 	$(OBJCOPY) --strip-all userland/hello_app/target/x86_64-unknown-none/release/hello_app $(TARGET_DIR)/hello_app.elf
-	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/anomaly_service/Cargo.toml --target x86_64-unknown-none --release --offline
+	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/anomaly_service/Cargo.toml --target x86_64-unknown-none --release --offline
 	$(OBJCOPY) --strip-all userland/anomaly_service/target/x86_64-unknown-none/release/anomaly_service $(TARGET_DIR)/anomaly_service.elf
 	python3 tools/sign_happ.py --elf $(TARGET_DIR)/hello_app.elf --anomaly-elf $(TARGET_DIR)/anomaly_service.elf --out-dir $(TARGET_DIR)
 
 $(KERNEL_ELF64): Cargo.toml rust-toolchain.toml $(USER_HAPP) kernel/src/main.rs kernel/src/no_std_tests.rs kernel/src/stress.rs kernel/src/audit_log.rs kernel/src/deadman.rs kernel/src/ttd.rs kernel/src/gdt.rs kernel/src/idt.rs kernel/src/apic.rs kernel/src/interrupts.rs kernel/src/capability.rs kernel/src/syscall.rs kernel/src/app_loader.rs kernel/src/persona.rs kernel/src/tools.rs kernel/src/shell/mod.rs kernel/src/gui/mod.rs kernel/src/gui/compositor.rs kernel/src/gui/wm.rs kernel/src/gui/font.rs kernel/src/gui/trusted_input.rs kernel/src/drivers/framebuffer.rs kernel/src/crypto/mod.rs kernel/src/crypto/tpm.rs kernel/src/crypto/fde.rs kernel/src/crypto/shamir.rs kernel/src/crypto/duress.rs kernel/src/crypto/csprng.rs kernel/src/crypto/locked_keys.rs kernel/src/crypto/hw_mem_enc.rs kernel/src/crypto/dudect.rs kernel/src/crypto/vectors.rs kernel/src/drivers/mod.rs kernel/src/drivers/pci.rs kernel/src/drivers/net/e1000.rs kernel/src/drivers/storage/ata_pio.rs kernel/src/fs/mod.rs kernel/src/fs/vfs.rs kernel/src/fs/ext2.rs kernel/src/fs/lfs.rs kernel/src/fs/ephemeral.rs kernel/src/fs/scrub.rs kernel/src/fs/canary.rs kernel/src/net/mod.rs kernel/src/net/smol_stack.rs kernel/src/net/wireguard.rs kernel/src/net/wire_leak_probe.rs kernel/src/net/killswitch.rs kernel/src/net/identity.rs kernel/src/net/arti_tor.rs kernel/src/net/telemetry.rs boot/linker.ld $(TARGET_JSON) $(INTERRUPTS_OBJ)
-	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release
+	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release
 	$(OBJCOPY) --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_stripped.elf
 
 $(KERNEL_PADDED): $(KERNEL_ELF64)
@@ -78,11 +82,17 @@ disk: $(DISK_IMG)
 iso: disk
 	python3 tools/build_iso.py --disk $(DISK_IMG) --out $(TARGET_DIR)/hunt_base_no_tor.iso
 
+sign-release: iso
+	python3 tools/sign_release.py sign --disk $(DISK_IMG) --iso $(TARGET_DIR)/hunt_base_no_tor.iso --out-dir $(TARGET_DIR)/release
+
+pre-publish-check:
+	python3 tools/pre_publish_check.py
+
 $(MBR_BIN): $(STAGE1_BIN)
 	cp $(STAGE1_BIN) $(MBR_BIN)
 
 $(UEFI_BIN): Cargo.toml rust-toolchain.toml kernel/src/uefi_main.rs
-	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="--cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target x86_64-unknown-uefi --bin hunt_uefi
+	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target x86_64-unknown-uefi --bin hunt_uefi
 
 $(UEFI_ESP): $(UEFI_BIN)
 	dd if=/dev/zero of=$(UEFI_ESP) bs=1M count=32 2>/dev/null
@@ -198,9 +208,17 @@ test-hw-matrix: iso
 	@chmod +x tests/test_hw_matrix.sh
 	@./tests/test_hw_matrix.sh
 
+test-repro:
+	@chmod +x tests/test_reproducible.sh
+	@./tests/test_reproducible.sh
+
+test-release: sign-release
+	@chmod +x tests/test_release_signing.sh
+	@./tests/test_release_signing.sh
+
 test: test-step0
 
-test-all: test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-hardening test-unit test-perf test-hw-matrix test-custom test-uefi test-limine test-legacy test-tamper
+test-all: test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-hardening test-unit test-perf test-hw-matrix test-release test-custom test-uefi test-limine test-legacy test-tamper
 
 clean:
-	rm -rf $(TARGET_DIR)
+	rm -rf $(TARGET_DIR) userland/hello_app/target userland/anomaly_service/target

@@ -10,3 +10,5 @@ fuzz/artifacts/
 *.key
 *.o
 *.bin
+__pycache__/
+*.pyc

@@ -87,6 +87,22 @@ test-tamper:
 test-hw-matrix:
 	make test-hw-matrix
 
+# Verify 100% bit-identical reproducible builds across 2 clean builds
+test-repro:
+	make test-repro
+
+# Build and Ed25519-sign release ISO, USB raw image & SHA256SUMS
+sign-release:
+	make sign-release
+
+# Verify signed ISO, USB raw image & SHA256SUMS + tamper rejection
+test-release:
+	make test-release
+
+# Run pre-publication documentation, key-hygiene & release verification audit
+pre-publish-check:
+	make pre-publish-check
+
 # Run all automated test suites (Step 0, Step 1 custom stages, UEFI, Limine, Multiboot, Tamper)
 test-all:
 	make test-all

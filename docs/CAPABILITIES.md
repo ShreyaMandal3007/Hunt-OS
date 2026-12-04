@@ -1,88 +1,98 @@
-# Hunt OS Capability-Based Security Architecture
+# Hunt OS Capability-Based Security Specification
 
-**Status**: Draft v0.1  
-**Target Architecture**: Bare-metal x86_64  
-**Classification**: System Specification  
-
----
-
-## 1. Principles of Capability Security
-
-Hunt OS implements an object-capability security model. Ambient authority (such as POSIX superuser/root UID 0, global filesystem paths, or ambient socket access) is completely eliminated.
-
-### Foundational Invariants
-1. **Unforgeability**: Capabilities are stored strictly in kernel-managed memory structures (Capability Nodes or CNodes). Userland cannot forge, modify, or fabricate a capability descriptor.
-2. **Explicit Authority Delegation**: An entity can only perform an action or access an object if it holds an explicit capability conferring that right.
-3. **Principle of Least Privilege**: Capabilities can be *minted* with diminished rights before being delegated across trust boundaries.
-4. **Revocability**: Holding a capability with revocation authority allows invalidating all capabilities derived from it.
+**Status**: Implemented v1.0  
+**Target Architecture**: Bare-metal `x86_64`  
+**Implementation**: `kernel/src/capability.rs`, `kernel/src/app_loader.rs`, `kernel/src/syscall.rs`
 
 ---
 
-## 2. Capability Descriptor Layout
+## 1. Security Model & Core Invariants
 
-Each capability is represented in the kernel as an aligned 128-bit structure:
+Hunt OS implements a strict object-capability security model with zero ambient authority (no superuser UID `0`, no unrestricted global path namespace, and no implicit device or network access).
 
-```text
- 127        120 119        112 111                                   64 63                          0
-+--------------+--------------+----------------------------------------+------------------------------+
-|  Type (8-bit)| Rights (8-bit)| Badge / Guard / Generation (48-bit)    | Object Ptr / Frame ID (64-bit)|
-+--------------+--------------+----------------------------------------+------------------------------+
-```
-
-### Capability Types (`Type`: 8 bits)
-- `0x00`: `Null` — empty slot.
-- `0x01`: `UntypedMemory` — contiguous physical memory range that can be retyped.
-- `0x02`: `PhysicalFrame` — 4 KB or 2 MB physical memory frame for paging.
-- `0x03`: `PageTable` — x86_64 PML4, PDPT, PD, or PT paging structure.
-- `0x04`: `Endpoint` — IPC communication channel for synchronous message rendezvous.
-- `0x05`: `Notification` — asynchronous atomic 64-bit signal/event mask.
-- `0x06`: `TCB` — Thread Control Block (registers, priority, CSpace root, VSpace root).
-- `0x07`: `CNode` — array of capability slots.
-- `0x08`: `IOPort` — access privilege to an x86 I/O port range (e.g. `0x3F8`-`0x3FF`).
-- `0x09`: `IrqHandler` — capability to bind and acknowledge a specific interrupt vector.
-- `0x0A`: `Network` — capability to send/receive network frames through a virtual or physical NIC.
-
-### Rights Bitmask (`Rights`: 8 bits)
-- `Bit 0` (`0x01`): `Read` — permission to inspect data or receive messages.
-- `Bit 1` (`0x02`): `Write` — permission to modify data or send messages.
-- `Bit 2` (`0x04`): `Execute` — permission to execute code in memory frames.
-- `Bit 3` (`0x08`): `Grant` — permission to transfer capabilities over an Endpoint.
-- `Bit 4` (`0x10`): `Mint` — permission to derive a sub-capability with equal or reduced rights.
-- `Bit 5` (`0x20`): `Revoke` — permission to revoke derived child capabilities.
+1. **Unforgeability**: Capabilities live solely inside kernel-owned Capability Nodes (`CNode`). Userland code references capabilities only by `usize` slot index inside its assigned `CNode`; raw kernel pointers and forging integers cannot construct a valid capability.
+2. **Closed-World Least Privilege**: Every resource invocation (memory mapping, I/O ports, IRQs, IPC endpoints, VFS files, sockets, hardware sensors) checks the caller's slot bounds, non-null type, non-revoked status, and exact required `rights` bitmask.
+3. **Monotonic Attenuation**: Deriving a capability via `mint` can only preserve or *reduce* rights (`(new_rights & src.rights) == new_rights`). Escalating rights returns `CapabilityError::RightsEscalation`.
+4. **Immutable Badges**: Once a non-zero `badge` (`u16`) is attached during `mint`, derived copies or re-mints cannot overwrite it (`CapabilityError::BadgeImmutable`).
+5. **Transitive Cascading Revocation & Zeroization**: Every derived capability records its `parent_slot`. Invoking `revoke` recursively invalidates all transitive descendants (bounded by `MAX_DERIVATION_DEPTH = 32`) and wipes freed slots using volatile `CWE-14` `Capability::zeroize()`.
 
 ---
 
-## 3. Capability Operations
+## 2. Kernel Capability Representation
 
-1. **`cap_mint(dest_cnode, dest_slot, src_cnode, src_slot, new_rights, badge)`**:
-   Derives a new capability from `src_slot` with rights subset `new_rights` and optional badge, storing it in `dest_slot`.
-2. **`cap_copy(dest_cnode, dest_slot, src_cnode, src_slot)`**:
-   Duplicates the capability reference without altering rights.
-3. **`cap_move(dest_cnode, dest_slot, src_cnode, src_slot)`**:
-   Moves the capability reference, zeroing the source slot.
-4. **`cap_revoke(cnode, slot)`**:
-   Recursively invalidates all capabilities derived from this slot.
-5. **`cap_delete(cnode, slot)`**:
-   Clears the capability slot and decrements the target object's reference count.
+Implemented in `kernel/src/capability.rs` (`#[repr(C, align(16))] pub struct Capability`):
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `cap_type` | `CapabilityType` (`u8`) | Type tag of the referenced kernel object |
+| `rights` | `u8` | Bitmask of allowed operations |
+| `badge` | `u16` | Immutable caller/isolation tag attached at mint time |
+| `generation` | `u32` | Epoch / generation counter |
+| `object_ptr` | `u64` | Kernel object address, physical frame, or resource handle |
+| `parent_slot` | `Option<u16>` | CDT parent slot index inside the `CNode` for cascading revocation |
+| `is_revoked` | `bool` | Immediate revocation tombstone flag |
+
+Each `CNode` has fixed static capacity `MAX_CNODE_SLOTS = 256` to prevent unbounded kernel heap growth attacks.
+
+### Capability Types (`CapabilityType`)
+
+| Value | Variant | Purpose |
+| :--- | :--- | :--- |
+| `0x00` | `Null` | Empty / zeroized slot |
+| `0x01` | `UntypedMemory` | Raw contiguous physical memory region retypable into kernel objects |
+| `0x02` | `PhysicalFrame` | 4 KB or 2 MB physical memory page frame |
+| `0x03` | `PageTable` | `x86_64` paging structure (`PML4`, `PDPT`, `PD`, `PT`) |
+| `0x04` | `Endpoint` | Synchronous IPC rendezvous endpoint / service channel |
+| `0x05` | `Notification` | Asynchronous atomic signal bitmask |
+| `0x06` | `TCB` | Thread Control Block (context, CSpace, VSpace root) |
+| `0x07` | `CNode` | Capability table container (256 slots) |
+| `0x08` | `IOPort` | Authorized x86 I/O port range |
+| `0x09` | `IrqHandler` | Hardware IRQ bind/acknowledge token |
+| `0x0A` | `Network` | Per-identity virtual network route/socket token (`Tor` / `WireGuard`) |
+| `0x0B` | `File` | Capability-scoped file/directory descriptor within active persona VFS root |
+
+### Rights Bitmask (`mod rights`)
+
+| Bit | Constant | Value | Meaning |
+| :--- | :--- | :--- | :--- |
+| Bit 0 | `READ` | `0x01` | Inspect data / receive messages / read stream |
+| Bit 1 | `WRITE` | `0x02` | Modify data / send messages / write stream |
+| Bit 2 | `EXECUTE` | `0x04` | Execute mapped pages (`NX` cleared) |
+| Bit 3 | `GRANT` | `0x08` | Duplicate/delegate capability via `copy` |
+| Bit 4 | `MINT` | `0x10` | Derive reduced-rights child capability via `mint` |
+| Bit 5 | `REVOKE` | `0x20` | Recursively revoke child subtree via `revoke` |
+| Mask | `ALL` | `0x3F` | `READ \| WRITE \| EXECUTE \| GRANT \| MINT \| REVOKE` |
 
 ---
 
-## 4. Key Architectural Decisions Needed
+## 3. Primitive Operations & Error Semantics
 
-The following capability model decisions require user confirmation before proceeding to Phase 2 (Kernel Core & Capabilities):
+All CNode mutations enforce strict precondition checks (`CapabilityError`):
 
-### [DECISION NEEDED - CAP-1] Capability Derivation Tracking (CDT vs Generations)
-- **Option 1 (Recommended - Explicit CDT Tree)**: Maintain a doubly-linked Capability Derivation Tree in kernel node headers (like seL4). Enables immediate, deterministic cascading revocation, but requires 16 bytes of kernel overhead per capability slot.
-- **Option 2 (Generation / Epoch Counter)**: Assign a 32-bit generation counter to each minted group. Revocation increments the counter; child capabilities are lazily invalidated upon lookup. Saves kernel memory but requires counter-overflow management.
+1. **`mint(dest_slot, src_slot, new_rights, new_badge)`**
+   - Requires `rights::MINT` on `src_slot` (`MissingMintRight`).
+   - Requires `dest_slot` unoccupied (`SlotOccupied`) and in range (`InvalidSlot`).
+   - Requires `(new_rights & src.rights) == new_rights` (`RightsEscalation`).
+   - Denies altering an existing non-zero `src.badge` (`BadgeImmutable`).
+   - Links `child.parent_slot = Some(src_slot as u16)`.
+2. **`copy(dest_slot, src_slot)`**
+   - Requires `rights::GRANT` on `src_slot` (`MissingGrantRight`).
+   - Duplicates descriptor while inheriting parent link.
+3. **`move_cap(dest_slot, src_slot)`**
+   - Moves capability to `dest_slot` and calls `src.zeroize()` (`CWE-14` volatile scrub).
+4. **`revoke(slot)`**
+   - Requires `rights::REVOKE` on `slot` (`MissingRevokeRight`).
+   - BFS/DFS CDT traversal up to `MAX_DERIVATION_DEPTH = 32` (`MaxDerivationDepthExceeded`), zeroizing all descendants.
+5. **`delete(slot)`**
+   - Clears single slot and zeroizes descriptor metadata.
 
-### [DECISION NEEDED - CAP-2] Userland Capability Passing Convention
-- **Option 1 (Recommended - Slot Index Handle)**: Userland passes a 32-bit integer representing the slot index within its local CSpace table in CPU register `RDI`. Simple, efficient, and fits directly in general-purpose registers.
-- **Option 2 (Hierarchical CSpace Path)**: Userland passes a depth + 64-bit bitfield path to traverse multi-level CNode trees, supporting unbounded capability tables.
+---
 
-### [DECISION NEEDED - CAP-3] Handling Legacy C Libraries & Ambient Paths
-- **Option 1 (Recommended - Capability VFS Shim)**: Provide a userspace capability-wrapping layer for ported C software: standard paths (e.g. `/etc/config`) are resolved against a directory capability provided in the process's initial capability bundle.
-- **Option 2 (Pure Native APIs Only)**: No POSIX translation layer; all ported software must be refactored to consume native capability descriptors directly.
+## 4. Application Manifest Capability Policy (`.happ` v1)
 
-### [DECISION NEEDED - CAP-4] Dynamic Kernel Memory Allocation Model
-- **Option 1 (Recommended - seL4 Untyped Memory Model)**: Kernel has zero internal dynamic heap allocator. All kernel objects (page tables, TCBs, CNodes) are retyped from user-owned `UntypedMemory` capabilities. Prevents kernel memory exhaustion attacks.
-- **Option 2 (Monolithic Kernel Heap)**: Kernel maintains an internal slab/buddy allocator for kernel objects, enforcing per-process quotas via process control blocks.
+When loading Ring 3 applications (`kernel/src/app_loader.rs`), `verify_and_inspect_happ` enforces least privilege statically *after* Ed25519 signature verification and *before* Ring 3 ELF mapping:
+- **Maximum Grants**: `cap_count <= 4` slots per manifest.
+- **Forbidden Types for Normal Apps**: `UntypedMemory`, `IOPort`, `IrqHandler`, `TCB`, `CNode`, `PageTable` are rejected (`OverPrivilegedManifest`).
+- **Forbidden Rights Escalation**: Neither `rights::MINT` nor `rights::REVOKE` may be requested in `.happ` app manifests.
+- **Sensor Isolation**: `allow_camera != 0` or `allow_mic != 0` manifests are refused; runtime sensor syscalls (`SYS_SENSOR_OPEN`) return `-13` (`EACCES`).
+- **Memory Cap**: `max_mem_pages <= 512` (`2 MB` ceiling inside Ring 3 arena `0x00800000..0x00A00000`).
