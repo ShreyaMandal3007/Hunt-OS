@@ -44,6 +44,8 @@ struct UserContext {
     stdout_buf: [u8; APP_STDOUT_CAP],
     stdout_len: usize,
     sensor_denied_count: u32,
+    trace_tokens: [u8; 32],
+    trace_len: usize,
 }
 
 static mut ACTIVE_USER: UserContext = UserContext {
@@ -53,6 +55,8 @@ static mut ACTIVE_USER: UserContext = UserContext {
     stdout_buf: [0u8; APP_STDOUT_CAP],
     stdout_len: 0,
     sensor_denied_count: 0,
+    trace_tokens: [0u8; 32],
+    trace_len: 0,
 };
 
 #[inline]
@@ -132,6 +136,20 @@ pub extern "C" fn rust_syscall_dispatcher(id: u64, arg0: u64, arg1: u64, arg2: u
     // SAFETY: Serialized kernel execution inside synchronous syscall gate; user pointers bounds-checked. Logged as UNSAFE-0018.
     unsafe {
         let ctx = &mut *addr_of_mut!(ACTIVE_USER);
+        let tok: u8 = match id {
+            SYS_WRITE => 0,
+            SYS_GETPID => 1,
+            SYS_TIME => 2,
+            SYS_CAP_IDENTIFY => 3,
+            SYS_READ => 4,
+            SYS_EXIT => 5,
+            SYS_SENSOR_OPEN => 6,
+            _ => 7,
+        };
+        if ctx.trace_len < ctx.trace_tokens.len() {
+            ctx.trace_tokens[ctx.trace_len] = tok;
+            ctx.trace_len += 1;
+        }
         match id {
             SYS_WRITE => {
                 if arg0 != 1 && arg0 != 2 {
@@ -229,8 +247,10 @@ pub fn execute_ring3_elf(
         write_bytes(USER_ARENA_BASE as *mut u8, 0, (USER_ARENA_END - USER_ARENA_BASE) as usize);
 
         for i in 0..e_phnum {
-            let ph_off = e_phoff + i * e_phentsize;
-            if ph_off + 56 > elf_bytes.len() {
+            let ph_delta = i.checked_mul(e_phentsize).ok_or("ELF phentsize multiply overflow")?;
+            let ph_off = e_phoff.checked_add(ph_delta).ok_or("ELF phoff overflow")?;
+            let ph_end = ph_off.checked_add(56).ok_or("ELF phdr end overflow")?;
+            if ph_end > elf_bytes.len() {
                 return Err("Truncated Ring 3 ELF program header");
             }
             let p_type = u32::from_le_bytes(elf_bytes[ph_off..ph_off + 4].try_into().map_err(|_| "p_type")?);
@@ -267,6 +287,7 @@ pub fn execute_ring3_elf(
         }
         ctx.stdout_len = 0;
         ctx.sensor_denied_count = 0;
+        ctx.trace_len = 0;
     }
 
     set_user_arena_mapping(true);
@@ -280,14 +301,27 @@ pub fn execute_ring3_elf(
         write_bytes(USER_ARENA_BASE as *mut u8, 0, (USER_ARENA_END - USER_ARENA_BASE) as usize);
     }
 
-    // SAFETY: Reading captured stdout buffer after returning cleanly from trampoline. Logged as UNSAFE-0018.
-    let (sensor_denied_count, copy_len, snap) = unsafe {
+    // Export real collected Ring 3 syscall trace tokens for ML training/verification
+    // SAFETY: Single-threaded read of finished Ring 3 trace buffer after exiting CPL=3. Logged as UNSAFE-0018.
+    let (sensor_denied_count, copy_len, snap, trace_len, trace_arr) = unsafe {
         let ctx = &*addr_of_mut!(ACTIVE_USER);
         let copy_len = ctx.stdout_len.min(512);
         let mut s = [0u8; 512];
         s[..copy_len].copy_from_slice(&ctx.stdout_buf[..copy_len]);
-        (ctx.sensor_denied_count, copy_len, s)
+        (ctx.sensor_denied_count, copy_len, s, ctx.trace_len, ctx.trace_tokens)
     };
+
+    let _ = serial_print("[TRACE-COLLECT] seq=");
+    for i in 0..trace_len {
+        if i > 0 {
+            let _ = serial_print(",");
+        }
+        let d = [b'0' + (trace_arr[i] % 10)];
+        if let Ok(s) = core::str::from_utf8(&d) {
+            let _ = serial_print(s);
+        }
+    }
+    let _ = serial_print(",5\n"); // Append SYS_EXIT (5) which returned directly via trampoline
 
     Ok(Ring3ExecutionReport {
         exit_code,

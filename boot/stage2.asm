@@ -97,59 +97,168 @@ enable_unreal_mode:
     ret
 
 ; ----------------------------------------------------------------------------
-; Load Kernel ELF (2048 sectors = 1 MB) from disk starting at LBA 33
-; Uses 32 KB bounce buffer at 0x10000 and copies to 0x400000 via Unreal Mode
+; Load Kernel ELF (1680 sectors = 840 KB) from disk starting at LBA 33
+; Supports INT 13h Extensions (AH=42h) and falls back cleanly to CHS (AH=08h/02h)
+; for El Torito Hard Disk Emulation ISOs and legacy BIOS/CSM hardware.
 ; ----------------------------------------------------------------------------
+copy_chunk_unreal:
+    push bp
+    mov bp, sp
+    call enable_unreal_mode
+    movzx ecx, word [bp + 4]    ; sector count argument
+    shl ecx, 7                  ; * 128 dwords (= * 512 bytes)
+    push esi
+    push edi
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov esi, 0x10000
+    mov edi, [kernel_dest_phys]
+    cld
+    a32 rep movsd
+    mov [kernel_dest_phys], edi
+    pop edi
+    pop esi
+    pop bp
+    ret
+
 load_kernel_from_disk:
-    mov word [chunk_counter], 32           ; 32 chunks * 64 sectors = 2048 sectors (1 MB)
-    mov word [dap_kernel.segment], 0x1000  ; Bounce buffer segment (phys 0x10000)
-    mov dword [dap_kernel.lba], 33         ; Start LBA 33
-    mov dword [dap_kernel.lba + 4], 0
     mov dword [kernel_dest_phys], 0x400000 ; Destination above 1 MB (phys 4 MB)
 
-.chunk_loop:
+    ; Probe INT 13h Extensions (AH=41h)
+    mov ah, 0x41
+    mov bx, 0x55AA
+    mov dl, [boot_drive]
+    int 0x13
+    jc .chs_init
+    cmp bx, 0xAA55
+    jne .chs_init
+
+    ; Fast LBA path: 56 chunks * 30 sectors = 1680 sectors
+    mov word [chunk_counter], 56
+    mov word [dap_kernel.segment], 0x1000
+    mov dword [dap_kernel.lba], 33
+    mov dword [dap_kernel.lba + 4], 0
+
+.lba_loop:
     mov ah, 0x42
     mov dl, [boot_drive]
     mov si, dap_kernel
     int 0x13
     jc .error
 
-    call enable_unreal_mode
-    push esi
-    push edi
-    push ecx
-    xor ax, ax
-    mov ds, ax
-    mov es, ax
-    mov esi, 0x10000
-    mov edi, [kernel_dest_phys]
-    mov ecx, 8192               ; 8192 dwords = 32 KB
-    cld
-    a32 rep movsd
-    pop ecx
-    pop edi
-    pop esi
+    push word 30
+    call copy_chunk_unreal
+    add sp, 2
 
-    add dword [kernel_dest_phys], 0x8000   ; Advance 32 KB in extended RAM
-    add dword [dap_kernel.lba], 64         ; Advance LBA by 64 sectors
-
+    add dword [dap_kernel.lba], 30
     dec word [chunk_counter]
-    jnz .chunk_loop
-
+    jnz .lba_loop
     clc
     ret
+
+.chs_init:
+    xor ax, ax
+    mov es, ax
+    xor di, di
+    mov ah, 0x08
+    mov dl, [boot_drive]
+    int 0x13
+    jc .chs_default
+
+    and cl, 0x3F
+    movzx ax, cl
+    test ax, ax
+    jnz .spt_ok
+.chs_default:
+    mov word [chs_spt], 63
+    mov word [chs_heads], 16
+    jmp .chs_start
+.spt_ok:
+    mov [chs_spt], ax
+    movzx ax, dh
+    inc ax
+    mov [chs_heads], ax
+
+.chs_start:
+    mov word [chs_lba], 33
+    mov word [chs_rem], 1680
+
+.chs_loop:
+    mov ax, [chs_lba]
+    xor dx, dx
+    div word [chs_spt]          ; AX = track index, DX = 0-based sector in track
+    mov bx, [chs_spt]
+    sub bx, dx                  ; BX = sectors remaining in track
+    cmp bx, [chs_rem]
+    jbe .cnt_ok1
+    mov bx, [chs_rem]
+.cnt_ok1:
+    cmp bx, 30
+    jbe .cnt_ok2
+    mov bx, 30
+.cnt_ok2:
+    push bx                     ; Keep transfer sector count
+    inc dl                      ; 1-based sector in CL[5:0]
+    mov cl, dl
+    xor dx, dx
+    div word [chs_heads]        ; AX = cylinder, DL = head
+    mov ch, al                  ; Cylinder [7:0]
+    shl ah, 6
+    or cl, ah                   ; Cylinder [9:8] -> CL[7:6]
+    mov dh, dl                  ; Head
+    mov dl, [boot_drive]
+
+    mov ax, 0x1000
+    mov es, ax
+    xor bx, bx
+    pop ax                      ; AL = sector count
+    push ax                     ; Keep count on stack for copy_chunk_unreal
+    mov ah, 0x02
+    int 0x13
+    jc .chs_err_pop
+
+    call copy_chunk_unreal
+    pop ax
+    add [chs_lba], ax
+    sub [chs_rem], ax
+    jnz .chs_loop
+
+    xor ax, ax
+    mov es, ax
+    clc
+    ret
+
+.chs_err_pop:
+    pop ax
 .error:
+    push ax
+    mov si, err_disk_code
+    call print_serial
+    pop ax
+    mov al, ah
+    call print_hex_byte
+    mov al, ' '
+    call print_char
+    mov al, [boot_drive]
+    call print_hex_byte
+    mov si, msg_newline
+    call print_serial
     stc
     ret
 
 chunk_counter:    dw 0
+chs_spt:          dw 63
+chs_heads:        dw 16
+chs_lba:          dw 33
+chs_rem:          dw 1680
 kernel_dest_phys: dd 0x400000
 
 align 4
 dap_kernel:
     db 0x10                     ; Packet size (16 bytes)
     db 0                        ; Reserved
-    dw 64                       ; 64 sectors per call (32 KB)
+    dw 30                       ; 30 sectors per call (15 KB, safe for El Torito & all BIOSes)
     dw 0x0000                   ; Target offset
 .segment:
     dw 0x1000                   ; Target segment
@@ -203,19 +312,27 @@ detect_memory_e820:
 
 ; 16-bit Serial Routines
 print_char:
+    push cx
     push dx
     push ax
     mov ah, al
+    mov cx, 0xFFFF
 .wait:
     mov dx, 0x3FD
     in al, dx
     test al, 0x20
-    jz .wait
+    jnz .tx
+    dec cx
+    jnz .wait
+    jmp .done_tx                ; Bounded UART timeout for serial-less laptops
+.tx:
     mov dx, 0x3F8
     mov al, ah
     out dx, al
+.done_tx:
     pop ax
     pop dx
+    pop cx
     ret
 
 print_hex_byte:
@@ -361,7 +478,7 @@ long_mode_entry:
     mov qword [0x5018], 0               ; framebuffer
     mov qword [0x5020], 0               ; acpi_rsdp
     mov qword [0x5028], 0x100000        ; kernel_phys
-    mov qword [0x5030], 1048576         ; kernel_size (1 MB)
+    mov qword [0x5030], 819200          ; kernel_size (800 KB)
 
     ; ------------------------------------------------------------------------
     ; Parse ELF64 Binary loaded at physical 0x400000
@@ -468,23 +585,28 @@ long_mode_entry:
     jmp .hang64
 
 print_serial_64:
+    push rbx
 .loop64:
     lodsb
     test al, al
     jz .done64
-    mov cl, al
-
+    mov bl, al
+    mov ecx, 0xFFFF
 .wait64:
     mov dx, 0x3FD
     in al, dx
     test al, 0x20
-    jz .wait64
-
+    jnz .tx64
+    dec ecx
+    jnz .wait64
+    jmp .loop64
+.tx64:
     mov dx, 0x3F8
-    mov al, cl
+    mov al, bl
     out dx, al
     jmp .loop64
 .done64:
+    pop rbx
     ret
 
 ; ============================================================================
@@ -524,6 +646,7 @@ msg_elf_ok:        db "[S2] Kernel ELF64 parsed & loaded to 0x100000", 0x0A, 0
 msg_newline:       db 0x0A, 0
 err_s2_magic:      db "[S2] ERR: Bad magic", 0x0A, 0
 err_kernel_load:   db "[S2] ERR: Failed to read kernel from disk", 0x0A, 0
+err_disk_code:     db "[S2] INT13 AH/DL=", 0
 err_e820:          db "[S2] ERR: E820 failed", 0x0A, 0
 err_elf_bad:       db "[S2] ERR: Invalid ELF64 image", 0x0A, 0
 

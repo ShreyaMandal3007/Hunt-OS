@@ -40,14 +40,14 @@ impl VirtioNetDriver {
     }
 
     /// Process a received network packet with a VirtIO net header
-    pub fn parse_packet<'a>(&self, raw_buffer: &'a [u8]) -> Result<(&'a VirtioNetHeader, &'a [u8]), &'static str> {
+    pub fn parse_packet<'a>(&self, raw_buffer: &'a [u8]) -> Result<(VirtioNetHeader, &'a [u8]), &'static str> {
         let hdr_size = core::mem::size_of::<VirtioNetHeader>();
         if raw_buffer.len() < hdr_size {
             return Err("Packet smaller than VirtIO-Net header");
         }
 
-        // SAFETY: Buffer length verified >= sizeof(VirtioNetHeader).
-        let header = unsafe { &*(raw_buffer.as_ptr() as *const VirtioNetHeader) };
+        // SAFETY: Buffer length >= size_of::<VirtioNetHeader>(); read_unaligned avoids packed-reference alignment hazard. Logged as UNSAFE-0023.
+        let header = unsafe { core::ptr::read_unaligned(raw_buffer.as_ptr() as *const VirtioNetHeader) };
         let payload = &raw_buffer[hdr_size..];
         Ok((header, payload))
     }

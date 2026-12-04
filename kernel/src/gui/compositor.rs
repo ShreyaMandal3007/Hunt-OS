@@ -105,14 +105,17 @@ impl<'a> Compositor<'a> {
         }
     }
 
-    /// Render ANSI-escaped multiline text block inside a window rectangle
-    fn draw_ansi_block(&mut self, r: Rect, text: &str, max_lines: usize) {
+    /// Render ANSI-escaped multiline text block inside a window rectangle with tail auto-scroll
+    fn draw_ansi_block(&mut self, r: Rect, text: &str, max_lines: usize) -> (usize, usize) {
         let mut x = r.x + 10;
         let mut y = r.y + 32;
         let max_x = r.x + r.w - 10;
-        let max_y = r.y + r.h - 14;
+        let max_y = r.y + r.h - 24;
         let mut color = TEXT_MAIN;
         let bytes = text.as_bytes();
+        let total_lines = text.bytes().filter(|&b| b == b'\n').count();
+        let skip_lines = total_lines.saturating_sub(max_lines.saturating_sub(2));
+        let mut cur_line = 0usize;
         let mut i = 0usize;
         let mut line_count = 0usize;
 
@@ -137,6 +140,12 @@ impl<'a> Compositor<'a> {
 
             let b = bytes[i];
             i += 1;
+            if cur_line < skip_lines {
+                if b == b'\n' {
+                    cur_line += 1;
+                }
+                continue;
+            }
             if b == b'\n' {
                 x = r.x + 10;
                 y += 12;
@@ -154,6 +163,7 @@ impl<'a> Compositor<'a> {
             self.draw_char(x, y, b, color, 1);
             x += 6;
         }
+        (x, y)
     }
 
     fn draw_tile_chrome(&mut self, r: Rect, title: &str, focused: bool, accent: u32) {
@@ -183,19 +193,31 @@ impl<'a> Compositor<'a> {
         persona: &PersonaManager,
         input: &TrustedInputState,
         terminal_text: &str,
+        active_cmd: &str,
         app_text: &str,
     ) {
         let p = persona.current();
         self.fill_rect(0, 0, SCREEN_W, SCREEN_H, BG_DESKTOP);
 
-        // 1. Tile 0: Hunt Terminal Emulator
+        // 1. Tile 0: Hunt Terminal Emulator (auto-scrolled + live input prompt + cursor)
         self.draw_tile_chrome(
             layout.terminal,
             "TERMINAL - hsh (pipes | jobs | hex | disasm | kmem | why)",
             true,
             p.accent_color,
         );
-        self.draw_ansi_block(layout.terminal, terminal_text, 56);
+        let (_end_x, end_y) = self.draw_ansi_block(layout.terminal, terminal_text, 56);
+        let prompt_y = end_y.min(layout.terminal.y + layout.terminal.h - 18);
+        let px0 = layout.terminal.x + 10;
+        self.draw_text(px0, prompt_y, "hunt@", 0x005A_F78E, 1, px0 + 40);
+        let px1 = px0 + 30;
+        self.draw_text(px1, prompt_y, p.name, p.accent_color, 1, px1 + 72);
+        let px2 = px1 + p.name.len() * 6;
+        self.draw_text(px2, prompt_y, "$ ", TEXT_MAIN, 1, px2 + 16);
+        let px3 = px2 + 12;
+        self.draw_text(px3, prompt_y, active_cmd, 0x00FF_FFFF, 1, layout.terminal.x + layout.terminal.w - 18);
+        let caret_x = (px3 + active_cmd.len() * 6).min(layout.terminal.x + layout.terminal.w - 16);
+        self.fill_rect(caret_x, prompt_y, 6, 9, p.accent_color);
 
         // 2. Tile 1: Quick-Settings Panel
         self.draw_tile_chrome(
@@ -252,7 +274,7 @@ impl<'a> Compositor<'a> {
             false,
             p.accent_color,
         );
-        self.draw_ansi_block(layout.limited_app, app_text, 24);
+        let _ = self.draw_ansi_block(layout.limited_app, app_text, 24);
 
         // 4. Non-Overlayable Top Kernel Bar + Tamper-Evident Hardware Privacy Indicator
         self.fill_rect(0, 0, SCREEN_W, KERNEL_BAR_H, BG_BAR);

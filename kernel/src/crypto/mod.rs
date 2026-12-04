@@ -11,6 +11,7 @@ pub mod csprng;
 pub mod locked_keys;
 pub mod hw_mem_enc;
 pub mod dudect;
+pub mod tpm;
 pub mod vectors;
 
 use ed25519_dalek::{Signature, VerifyingKey, Verifier};

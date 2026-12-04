@@ -42,6 +42,9 @@ pub struct PersonaProfile {
     pub vfs_sample_content: &'static str,
     pub vfs_cap: Capability,
     pub accent_color: u32,
+    pub keystroke_obf: bool,
+    pub persist_history: bool,
+    pub ephemeral_wipe_on_exit: bool,
     pub settings: QuickSettingsState,
 }
 
@@ -77,6 +80,9 @@ impl PersonaManager {
             vfs_sample_content: "tor-only encrypted dropbox manifest",
             vfs_cap: make_vfs_cap(0x101, 0xA01),
             accent_color: 0x007C_4DFF, // Violet-Tor accent
+            keystroke_obf: true,
+            persist_history: false,
+            ephemeral_wipe_on_exit: false,
             settings: QuickSettingsState {
                 wifi_on: true,
                 bluetooth_on: false,
@@ -98,6 +104,9 @@ impl PersonaManager {
             vfs_sample_content: "wg-vps-endpoint=10.100.2.1:51820",
             vfs_cap: make_vfs_cap(0x202, 0xB02),
             accent_color: 0x0000_BFA5, // Teal-WireGuard accent
+            keystroke_obf: false,      // Low-latency coding workflow
+            persist_history: false,    // RAM-only shell history per privacy rule
+            ephemeral_wipe_on_exit: false,
             settings: QuickSettingsState {
                 wifi_on: true,
                 bluetooth_on: true,
@@ -119,6 +128,9 @@ impl PersonaManager {
             vfs_sample_content: "ephemeral crypto-erase workspace",
             vfs_cap: make_vfs_cap(0x303, 0xC03),
             accent_color: 0x00FF_B300, // Amber accent
+            keystroke_obf: true,
+            persist_history: false,
+            ephemeral_wipe_on_exit: true, // Cryptographic wipe on switch out
             settings: QuickSettingsState {
                 wifi_on: true,
                 bluetooth_on: false,
@@ -169,6 +181,10 @@ impl PersonaManager {
     }
 
     pub fn switch_to(&mut self, target: PersonaId) -> Result<(), &'static str> {
+        let prev = self.profiles[self.active as usize];
+        if prev.ephemeral_wipe_on_exit && target != prev.id {
+            serial_print("[PERSONA] Research ephemeral session exited -> crypto-wipe triggered\n")?;
+        }
         self.active = target;
         let p = self.profiles[target as usize];
         self.killswitch.set_tor_state(p.settings.tor_on);
@@ -234,7 +250,11 @@ pub fn verify_persona_switching(mgr: &mut PersonaManager) -> Result<(), &'static
         return Err("Persona switch did not change coarse clock offset");
     }
 
+    mgr.switch_to(PersonaId::ResearchEphemeral)?;
+    if !mgr.current().ephemeral_wipe_on_exit || !mgr.current().keystroke_obf {
+        return Err("Research persona policy mismatch");
+    }
     mgr.switch_to(PersonaId::AnonTor)?;
-    serial_print("[PERSONA] Verified Anon-Tor <-> Work-WG switch (route, clock offset, files, settings) PASSED\n")?;
+    serial_print("[PERSONA] Verified Anon-Tor <-> Work-WG <-> Research switch (route, clock, files, wipe) PASSED\n")?;
     Ok(())
 }

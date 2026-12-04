@@ -281,3 +281,31 @@ According to Rule 12:
   - `make test-gui` / `just test-gui`: Executes all Ring 3 `libc-lite`, `.happ`, Persona, Shell/Tool, Tiling WM, Trusted Input, and Tor/VPN GUI toggle assertions in QEMU `-vga std` with exit code `33`.
   - `make run-gui` / `just run-gui`: Interactive Bochs VBE graphical desktop build (`--features gui-hold`).
   - `make test-all` / `just test-all`: Passes all 14 automated test suites.
+
+## Phase 6 - Hardening: Hash-Chained Audit Log, Dead-Man's Switch, TPM Measured Boot, TTD, PyTorch Int8 Anomaly Service, Fuzzing, Miri/ASan, Unsafe Budget & TLA+
+- **Date**: 2026-12-03
+- **Scope**:
+  - `kernel/src/audit_log.rs`: Append-only SHA-256 hash-chained audit log linking every entry's `prev_hash`, verified at boot plus 1-bit historical tamper rejection.
+  - `kernel/src/deadman.rs`: Dead-man's switch wiring both hardware PS/2 panic hotkey (`Ctrl+Alt+Backspace`) and USB physical-key disconnect to `zeroize_all_keys_on_shutdown()`.
+  - `kernel/src/crypto/tpm.rs`: TPM 2.0 TIS/CRB MMIO probe (`0xFED4_0F00`, `UNSAFE-0021`), SHA-256 PCR extend bank (`PCR0/PCR4/PCR7`), HKDF-SHA256 + ChaCha20-Poly1305 volume key seal/unseal gate rejecting decryption on any PCR change.
+  - `kernel/src/ttd.rs`: Deterministic Time-Travel Debugging recording syscalls & interrupt events and verifying bit-identical replay convergence.
+  - `ml/train_syscall_anomaly.py` & `userland/anomaly_service/`: PyTorch `2.15.0+cpu` LSTM + bigram n-gram detector trained to 100.00% on collected traces, symmetrically quantized to `i8`, and executing exclusively in Ring 3 (`anomaly_service.happ`, 0 `unsafe` blocks, flag-only / never-kill policy).
+  - `host_audit/` & `fuzz/` (`cargo-fuzz v0.12.0` + `libfuzzer-sys`): Exhausted >1.41M coverage-guided fuzz runs across `fuzz_syscall_abi`, `fuzz_fs_and_app_parsers`, and `fuzz_net_leak_filter` with 0 crashes, verified under `cargo miri test` and `-Zsanitizer=address`.
+  - `tools/unsafe_audit.py` & `docs/UNSAFE_BUDGET.md`: Hard kernel unsafe budget (`161 <= 175`) with 100% file traceability (`UNSAFE-0001..0031`).
+  - `docs/formal/Capability.tla` & `.cfg`: TLA+ formal specification checked exhaustively by TLC (`5,230` states, `1,414` distinct states, 0 violations).
+- **Test Gate**:
+  - `make test-hardening` / `just test-hardening`: Passes `unsafe_audit.py`, Miri, ASan, and all QEMU hardening checks (`exit 33`).
+  - `make test-all` / `just test-all`: Passes all 15 automated test suites.
+
+## Phase 7 - Production CI, no_std + Host Unit & Regression Tests, Stress, Soak & Performance Gates
+- **Date**: 2026-12-04
+- **Scope**:
+  - `kernel/src/no_std_tests.rs` & `host_audit/src/lib.rs`: Added in-kernel `no_std` unit assertions (capabilities, audit chain, dead-man switch, tiling WM, personas, TTD) + 6 host regression tests covering every previously fixed bug (ELF phoff overflow, `.happ` length overflow, ARP self-connect MAC, packed VirtIO unaligned read, LFB alignment/STUN filter, CNode saturation).
+  - `kernel/src/stress.rs`: Memory/CNode 256-slot saturation + cascade revoke + OOB error recovery (`[STRESS-MEM]`), plus 250x IDT `#BP` trap + multi-persona context torture (`[STRESS-SCHED]`).
+  - `tests/test_powercut.sh` & `tests/soak_24h.sh`: 100x QEMU mid-write ATA power-cut crash-consistency suite and continuous soak runner (`SOAK_SECONDS=86400` in nightly `.github/workflows/soak.yml`, `SOAK_SECONDS=10` in PR CI).
+  - `tools/build_iso.py` & `tools/perf_gates.py`: Standards-compliant El Torito bootable base ISO builder (`target/hunt_base_no_tor.iso`, no Tor binary bundled) and strict performance gate checker blocking merge unless boot-to-shell < `1.0 s`, stripped kernel ELF < `1 MB`, and base ISO < `50 MB`.
+  - `.github/workflows/ci.yml`: Strict merge-blocking CI gates across unit/regression tests, Miri, ASan, unsafe budget, QEMU integration, stress, power-cut recovery, soak smoke check, and performance limits.
+- **Measured Performance Benchmarks**:
+  - Stripped kernel ELF (`--release`, `opt-level = "s"`): `670,704 bytes` (`655.0 KiB < 1 MiB`).
+  - Base ISO without Tor (`target/hunt_base_no_tor.iso`): `921,600 bytes` (`0.88 MiB < 50 MiB`).
+  - Cold QEMU boot-to-`[SHELL]`: `0.767 s` (`< 1.000 s`).

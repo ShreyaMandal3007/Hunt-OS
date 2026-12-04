@@ -116,6 +116,18 @@ pub fn parse_scancode(scancode: u8) -> KeyEvent {
         0x0B => '0',
         0x39 => ' ',
         0x1C => '\n',
+        0x0C => '-',
+        0x0D => '=',
+        0x0E => '\x08', // Backspace
+        0x0F => '\t',   // Tab
+        0x1A => '[',
+        0x1B => ']',
+        0x27 => ';',
+        0x28 => '\'',
+        0x2B => '|',
+        0x33 => ',',
+        0x34 => '.',
+        0x35 => '/',
         _ => return KeyEvent::Special(scancode),
     };
 
@@ -214,6 +226,20 @@ pub fn init_ps2() -> Result<(), &'static str> {
 
     serial_print("[PS/2] Keyboard and mouse interfaces active\n")?;
     Ok(())
+}
+
+/// Non-blocking PS/2 read returning `(is_mouse_aux, byte)` if Output Buffer Full (0x64 bit 0).
+pub fn try_read_ps2_byte() -> Option<(bool, u8)> {
+    // SAFETY: Non-blocking read of Intel 8042 status (0x64) and data (0x60) ports. Logged as UNSAFE-0001.
+    unsafe {
+        let status = inb(PS2_STATUS_PORT);
+        if (status & STATUS_OUTPUT_FULL) == 0 {
+            return None;
+        }
+        let is_mouse = (status & 0x20) != 0;
+        let data = inb(PS2_DATA_PORT);
+        Some((is_mouse, data))
+    }
 }
 
 /// In-kernel fuzzer testing PS/2 scancode and mouse packet parsers against malformed inputs

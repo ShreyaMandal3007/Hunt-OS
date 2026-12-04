@@ -28,6 +28,7 @@ pub const TRUSTED_APP_SIGNING_PUBKEY: [u8; 32] = [
 pub static HELLO_LIMITED_HAPP: &[u8] = include_bytes!("../../target/hello_app.happ");
 pub static UNSIGNED_TEST_HAPP: &[u8] = include_bytes!("../../target/unsigned_app.happ");
 pub static OVERPRIV_TEST_HAPP: &[u8] = include_bytes!("../../target/overpriv_app.happ");
+pub static ANOMALY_SERVICE_HAPP: &[u8] = include_bytes!("../../target/anomaly_service.happ");
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum AppLoadError {
@@ -94,7 +95,11 @@ pub fn verify_and_inspect_happ<'a>(bundle: &'a [u8]) -> Result<VerifiedApp<'a>, 
     let manifest_len = u32::from_le_bytes([bundle[8], bundle[9], bundle[10], bundle[11]]) as usize;
     let payload_len = u32::from_le_bytes([bundle[12], bundle[13], bundle[14], bundle[15]]) as usize;
 
-    if version != 1 || manifest_len != 64 || 112 + manifest_len + payload_len > bundle.len() {
+    let total_expected = 112usize
+        .checked_add(manifest_len)
+        .and_then(|v| v.checked_add(payload_len))
+        .ok_or(AppLoadError::BadHeader)?;
+    if version != 1 || manifest_len != 64 || total_expected > bundle.len() {
         return Err(AppLoadError::BadHeader);
     }
     if (flags & 0x01) == 0 {
@@ -244,5 +249,20 @@ pub fn run_signed_app_and_libc_milestone(
     }
 
     serial_print("[LIBC-LITE] Ring 3 hello_app ran in CPL=3 via syscall/sysretq & exited 0 PASSED\n")?;
+
+    // 4. Verify & execute PyTorch-trained int8 LSTM+NGram anomaly detector strictly in Ring 3 userland service
+    let anom_app = verify_and_inspect_happ(ANOMALY_SERVICE_HAPP)
+        .map_err(|_| "Failed to verify signed anomaly_detector_svc bundle")?;
+    let anom_report = execute_ring3_elf(
+        anom_app.payload,
+        102,
+        coarse_clock_ms,
+        &anom_app.granted_caps[..anom_app.granted_cap_count],
+    )?;
+    if anom_report.exit_code != 0 {
+        return Err("Ring 3 userland anomaly detector service exited with non-zero status");
+    }
+    serial_print("[ANOMALY-GATE] Userland-only int8 PyTorch LSTM+NGram detector verified (flag-only, never-kill) PASSED\n")?;
+
     Ok((report, app.sha256))
 }

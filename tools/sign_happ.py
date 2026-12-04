@@ -161,10 +161,10 @@ def build_manifest(
     return manifest
 
 
-def write_happ(out_path: str, manifest: bytes, payload: bytes, signed: bool):
-    pk = publickey(DEV_APP_SIGNING_SEED)
+def write_happ(out_path: str, manifest: bytes, payload: bytes, signed: bool, seed: bytes):
+    pk = publickey(seed)
     flags = 1 if signed else 0
-    sig = sign(manifest + payload, DEV_APP_SIGNING_SEED, pk) if signed else (b"\x00" * 64)
+    sig = sign(manifest + payload, seed, pk) if signed else (b"\x00" * 64)
     hdr = struct.pack(
         "<4sHHII32s64s",
         b"HAPP",
@@ -185,14 +185,32 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--elf", help="Input stripped Ring 3 ELF binary")
+    parser.add_argument("--anomaly-elf", default="", help="Optional Ring 3 anomaly detector ELF binary")
     parser.add_argument("--out-dir", default="target")
+    parser.add_argument(
+        "--key",
+        default="",
+        help="Path to offline-generated 32-byte hex Ed25519 seed (default: CI/dev test seed)",
+    )
     args = parser.parse_args()
 
     if args.self_test:
         self_test()
         return
 
-    pk = publickey(DEV_APP_SIGNING_SEED)
+    if args.key:
+        with open(args.key, "r", encoding="utf-8") as kf:
+            seed = bytes.fromhex(kf.read().strip())
+        if len(seed) != 32:
+            raise ValueError("Offline signing key must contain 32 hex-encoded bytes")
+    else:
+        print(
+            "[WARN] Using ephemeral CI/dev app-signing seed; run `python3 tools/keygen_happ.py` offline for release keys.",
+            file=sys.stderr,
+        )
+        seed = DEV_APP_SIGNING_SEED
+
+    pk = publickey(seed)
     print(f"TRUSTED_APP_SIGNING_PUBKEY = {[b for b in pk]}")
 
     with open(args.elf, "rb") as f:
@@ -208,8 +226,8 @@ def main():
         net_policy=1,
         max_mem_pages=512,
     )
-    write_happ(os.path.join(args.out_dir, "hello_app.happ"), limited_manifest, elf, signed=True)
-    write_happ(os.path.join(args.out_dir, "unsigned_app.happ"), limited_manifest, elf, signed=False)
+    write_happ(os.path.join(args.out_dir, "hello_app.happ"), limited_manifest, elf, signed=True, seed=seed)
+    write_happ(os.path.join(args.out_dir, "unsigned_app.happ"), limited_manifest, elf, signed=False, seed=seed)
 
     # Signed but OVER-PRIVILEGED manifest (requests Camera=1 & IOPort + ALL rights=0x3F)
     overpriv_manifest = build_manifest(
@@ -220,7 +238,21 @@ def main():
         net_policy=2,
         max_mem_pages=512,
     )
-    write_happ(os.path.join(args.out_dir, "overpriv_app.happ"), overpriv_manifest, elf, signed=True)
+    write_happ(os.path.join(args.out_dir, "overpriv_app.happ"), overpriv_manifest, elf, signed=True, seed=seed)
+
+    if args.anomaly_elf:
+        with open(args.anomaly_elf, "rb") as af:
+            a_elf = af.read()
+        anom_manifest = build_manifest(
+            "anomaly_detector_svc",
+            cap_entries=[(0x04, 0x01)],  # Endpoint READ-only telemetry (cannot kill or access sensors)
+            allow_camera=0,
+            allow_mic=0,
+            net_policy=0,
+            max_mem_pages=512,
+        )
+        write_happ(os.path.join(args.out_dir, "anomaly_service.happ"), anom_manifest, a_elf, signed=True, seed=seed)
+
     print(f"Packaged .happ bundles cleanly into {args.out_dir}/")
 
 

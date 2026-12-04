@@ -1,0 +1,27 @@
+[package]
+name = "hunt-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+hunt_host_audit = { path = "../host_audit" }
+
+[[bin]]
+name = "fuzz_syscall_abi"
+path = "fuzz_targets/fuzz_syscall_abi.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_fs_and_app_parsers"
+path = "fuzz_targets/fuzz_fs_and_app_parsers.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_net_leak_filter"
+path = "fuzz_targets/fuzz_net_leak_filter.rs"
+doc = false

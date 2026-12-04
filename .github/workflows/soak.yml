@@ -1,0 +1,33 @@
+name: Hunt OS 24-Hour Soak Test
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      soak_seconds:
+        description: 'Soak duration in seconds (86400 = 24h)'
+        required: false
+        default: '86400'
+
+jobs:
+  soak-24h:
+    name: Continuous 24h Headless QEMU Soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 1460
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build & QEMU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm qemu-system-x86 lld
+      - name: Install Rust Nightly (pinned 2024-11-01)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: nightly-2024-11-01
+          targets: x86_64-unknown-none
+          components: rust-src,llvm-tools-preview
+      - name: Build Disk Image & Run 24h Soak
+        run: |
+          make disk
+          SOAK_SECONDS="${{ github.event.inputs.soak_seconds || '86400' }}" ./tests/soak_24h.sh

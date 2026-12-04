@@ -1,4 +1,4 @@
-name: Hunt OS CI
+name: Hunt OS CI (Merge-Blocking Gates)
 
 on:
   push:
@@ -7,8 +7,37 @@ on:
     branches: [ "**" ]
 
 jobs:
-  build-and-test:
-    name: Build & Headless QEMU Boot Test
+  unit-regression-unsafe-formal:
+    name: Host Unit, Regression Bugs, Miri/ASan, Unsafe Budget & TLA+
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust Nightly (pinned 2024-11-01 + miri)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: nightly-2024-11-01
+          components: rust-src,llvm-tools-preview,miri
+
+      - name: Run Host Unit Tests & Every Fixed-Bug Regression Test
+        run: |
+          cargo +nightly-2024-11-01 test --manifest-path host_audit/Cargo.toml
+
+      - name: Run AddressSanitizer (`-Zsanitizer=address`) on Host Security Suite
+        run: |
+          RUSTFLAGS="-Zsanitizer=address" cargo +nightly-2024-11-01 test --manifest-path host_audit/Cargo.toml --target x86_64-unknown-linux-gnu
+
+      - name: Run Miri Undefined Behavior Check
+        run: |
+          cargo +nightly-2024-11-01 miri test --manifest-path host_audit/Cargo.toml
+
+      - name: Enforce Hard Kernel Unsafe Budget & Docs Traceability
+        run: |
+          python3 tools/unsafe_audit.py
+
+  qemu-integration-stress-and-perf:
+    name: QEMU Boot Integration, Stress, Power-Cut, Soak & Performance Gates
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -30,23 +59,28 @@ jobs:
         with:
           toolchain: nightly-2024-11-01
           targets: x86_64-unknown-none,x86_64-unknown-uefi
-          components: rust-src,llvm-tools-preview
+          components: rust-src,llvm-tools-preview,miri
 
       - name: Install Just runner
         uses: extractions/setup-just@v4
 
-      - name: Build Hunt OS (custom target x86_64-hunt, BIOS MBR, UEFI)
+      - name: Build Hunt OS (x86_64-hunt Kernel, Ring 3 libc-lite Apps, BIOS MBR, UEFI, Base ISO)
         run: |
           just build
+          make iso
 
-      - name: Step 0 Milestone Test (512-byte boot sector, VGA and COM1 serial check)
+      - name: Enforce Hard Performance Gates (Boot < 1s to Shell, Kernel < 1MB, Base ISO < 50MB without Tor)
         run: |
-          just test
+          just test-perf
 
-      - name: Full Test Suite (BIOS custom stages, Drivers, Crypto Vectors & Dudect, FS/Duress, UEFI, Limine)
+      - name: Run All QEMU Integration, Security, Networking, GUI, Hardening & Stress Suites
         run: |
           just test-all
 
-      - name: Filesystem 100x Mid-Write Power-Cut Consistency Test
+      - name: Run 100x Mid-Write QEMU Power-Cut Filesystem Consistency Test
         run: |
           just test-powercut
+
+      - name: Run Continuous Soak Smoke Gate (PR verification before Nightly 24h Soak)
+        run: |
+          SOAK_SECONDS=10 just soak-24h

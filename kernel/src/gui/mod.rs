@@ -45,7 +45,7 @@ pub fn run_gui_desktop_milestone() -> Result<(), &'static str> {
     let mut input = TrustedInputState::new();
 
     // Render initial GUI state BEFORE Trusted Path SAS
-    comp.render_desktop(&layout, &persona, &input, shell.transcript.as_str(), app_stdout);
+    comp.render_desktop(&layout, &persona, &input, shell.transcript.as_str(), "", app_stdout);
     let hash_before = comp.frame_hash;
 
     // 5. Verify Trusted Input Path: Untrusted toggle attempt MUST be blocked!
@@ -116,7 +116,7 @@ pub fn run_gui_desktop_milestone() -> Result<(), &'static str> {
     let _ = persona.active == PersonaId::AnonTor;
 
     // Re-render updated desktop frame with pointer resting over Tor/VPN panel & SAS active
-    comp.render_desktop(&layout, &persona, &input, shell.transcript.as_str(), app_stdout);
+    comp.render_desktop(&layout, &persona, &input, shell.transcript.as_str(), "", app_stdout);
     if comp.frame_hash == hash_before || comp.frame_count < 2 {
         return Err("Compositor failed to produce updated frame after GUI interaction");
     }
@@ -126,5 +126,94 @@ pub fn run_gui_desktop_milestone() -> Result<(), &'static str> {
     serial_print("[GUI-MILESTONE] Quick-Settings Tor/VPN toggled cleanly via Trusted Input Path PASSED\n")?;
     serial_print("[GUI-MILESTONE] Signed Limited-Capability Ring 3 app executed & confined PASSED\n")?;
     serial_print("[GUI] ==================================================\n")?;
+
+    #[cfg(feature = "gui-hold")]
+    run_interactive_ps2_loop(&mut comp, &layout, &mut persona, &mut input, &mut shell, app_stdout);
+
+    #[cfg(not(feature = "gui-hold"))]
     Ok(())
+}
+
+#[cfg(feature = "gui-hold")]
+fn run_interactive_ps2_loop(
+    comp: &mut Compositor<'_>,
+    layout: &TileLayout,
+    persona: &mut PersonaManager,
+    input: &mut TrustedInputState,
+    shell: &mut crate::shell::HuntShell,
+    app_stdout: &str,
+) -> ! {
+    use crate::drivers::ps2::{try_read_ps2_byte, parse_scancode, KeyEvent};
+    let _ = serial_print("[GUI] Interactive display & PS/2 hsh loop active (Ctrl+Alt+Home for SAS, Tab/Enter supported)\n");
+
+    let mut cmd_buf = [0u8; 80];
+    let mut cmd_len = 0usize;
+    let mut mouse_buf = [0u8; 3];
+    let mut mouse_idx = 0usize;
+
+    loop {
+        if let Some((is_mouse, byte)) = try_read_ps2_byte() {
+            let mut dirty = false;
+            if is_mouse {
+                if mouse_idx == 0 && (byte & 0x08) == 0 {
+                    continue;
+                }
+                mouse_buf[mouse_idx] = byte;
+                mouse_idx += 1;
+                if mouse_idx == 3 {
+                    mouse_idx = 0;
+                    if let Ok(clicked) = input.process_ps2_mouse_delta(mouse_buf) {
+                        if clicked {
+                            let _ = input.dispatch_toggle_click(layout, persona, true);
+                        }
+                        dirty = true;
+                    }
+                }
+            } else {
+                let _ = input.process_ps2_scancode(byte);
+                match parse_scancode(byte) {
+                    KeyEvent::Pressed('\n') => {
+                        if let Ok(s) = core::str::from_utf8(&cmd_buf[..cmd_len]) {
+                            shell.eval_line(s, persona);
+                        }
+                        cmd_len = 0;
+                        dirty = true;
+                    }
+                    KeyEvent::Pressed('\x08') => {
+                        if cmd_len > 0 {
+                            cmd_len -= 1;
+                            dirty = true;
+                        }
+                    }
+                    KeyEvent::Pressed('\t') => {
+                        if let Ok(pref) = core::str::from_utf8(&cmd_buf[..cmd_len]) {
+                            let mut cbuf = [0u8; 128];
+                            let comp_s = shell.tab_complete(pref, &mut cbuf);
+                            if !comp_s.is_empty() && !comp_s.contains(' ') {
+                                let n = comp_s.len().min(cmd_buf.len());
+                                cmd_buf[..n].copy_from_slice(&comp_s.as_bytes()[..n]);
+                                cmd_len = n;
+                                dirty = true;
+                            }
+                        }
+                    }
+                    KeyEvent::Pressed(ch) => {
+                        if cmd_len < cmd_buf.len() {
+                            cmd_buf[cmd_len] = ch as u8;
+                            cmd_len += 1;
+                            dirty = true;
+                        }
+                    }
+                    _ => {
+                        dirty = true;
+                    }
+                }
+            }
+            if dirty {
+                let cur_cmd = core::str::from_utf8(&cmd_buf[..cmd_len]).unwrap_or("");
+                comp.render_desktop(layout, persona, input, shell.transcript.as_str(), cur_cmd, app_stdout);
+            }
+        }
+        core::hint::spin_loop();
+    }
 }

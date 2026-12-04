@@ -32,7 +32,7 @@ fi
 echo "[OK] QEMU isa-debug-exit returned code 33."
 
 for marker in \
-    "[PERSONA] Verified Anon-Tor <-> Work-WG switch" \
+    "[PERSONA] Verified Anon-Tor <-> Work-WG <-> Research switch" \
     "[HAPP-LOADER] Unsigned app bundle REJECTED cleanly (UnsignedApp)" \
     "[HAPP-LOADER] Signed over-privileged app REJECTED cleanly (OverPrivilegedManifest)" \
     "[HAPP-LOADER] Ed25519 signature & capability manifest verified for 'hello_limited_app'" \

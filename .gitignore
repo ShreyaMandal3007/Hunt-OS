@@ -1,4 +1,12 @@
 target/
+host_audit/target/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
 .cargo-cache/
+.keys/
+.venv-ml/
+.tools/
+*.key
 *.o
 *.bin

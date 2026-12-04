@@ -25,3 +25,15 @@ This file logs and justifies every usage of `unsafe` in Hunt OS according to Rul
 | UNSAFE-0018 | `kernel/src/syscall.rs` | `init_syscalls` / `set_user_arena_mapping` / `execute_ring3_elf` | MSR `IA32_EFER`/`STAR`/`LSTAR`/`FMASK` programming, isolated PD1[4] User-bit page table toggle (`0x800000..0x9FFFFF`), and CPL=3 `iretq` trampoline | Intel SDM Vol. 2B `SYSCALL`/`SYSRET`; Vol. 3A §4.5-4.6 |
 | UNSAFE-0019 | `kernel/src/tools.rs` | `run_kmem` CR3 & PDE read | Ring 0 diagnostic read of `CR3` and Stage 2 page directory entries (`0x4000`, `0x4020`) | Intel SDM Vol. 3A §4.5 |
 | UNSAFE-0020 | `kernel/src/drivers/framebuffer.rs` | `vbe_write` / `vbe_read` / `init_bochs_vbe` | Bochs VBE DISPI I/O ports `0x01CE`/`0x01CF` programming linear framebuffer inside identity-mapped PD2 BAR0 (`0xC0000000..0xFF000000`) | Bochs VBE Display Interface; PCI BAR0 Spec |
+| UNSAFE-0021 | `kernel/src/crypto/tpm.rs` | `TpmPcrBank::probe_hardware` | Volatile MMIO read of TPM 2.0 `TPM_DID_VID` (`0xFED4_0F00`) inside Stage 2 identity-mapped PD2 (`0xC0000000..0xFFFFFFFF`) | TCG PC Client PTP 2.0 MMIO Specification |
+| UNSAFE-0022 | `kernel/src/crypto/dudect.rs` | `read_rdtsc_serialized` / `read_volatile` | Serialized `lfence; rdtsc` measurement and volatile accumulator anti-dead-code read for constant-time timing check | Intel SDM Vol. 2B `RDTSC`, `LFENCE` |
+| UNSAFE-0023 | `kernel/src/drivers/net/virtio_net.rs` | `parse_rx_header` | Zero-copy alignment-verified cast of RX packet slice header after explicit length check (`len >= size_of::<VirtioNetHeader>()`) | OASIS VirtIO Spec v1.1 |
+| UNSAFE-0024 | `kernel/src/drivers/ps2.rs` | `inb` / `outb` / `try_read_ps2_byte` | Legacy Intel 8042 PS/2 controller ports `0x60`/`0x64` bounded I/O polling | Intel 8042 Keyboard Controller Spec |
+| UNSAFE-0025 | `kernel/src/drivers/rtc.rs` | `inb` / `outb` | Motorola MC146818A CMOS RTC ports `0x70`/`0x71` bounded reads | PC/AT CMOS RTC Spec |
+| UNSAFE-0026 | `kernel/src/drivers/serial.rs` | `inb` / `outb` | 16550 UART serial I/O port reads/writes | National Semiconductor PC16550D |
+| UNSAFE-0027 | `kernel/src/drivers/storage/ahci.rs` | `read_cap` | Bounds-checked volatile MMIO read of AHCI HBA CAP register inside mapped PCI BAR | Serial ATA AHCI Spec 1.3.1 |
+| UNSAFE-0028 | `kernel/src/drivers/storage/nvme.rs` | `poll_ready` | Bounded volatile MMIO read of NVMe CSTS register (`0x1C`) | NVM Express Base Spec 1.4c |
+| UNSAFE-0029 | `kernel/src/drivers/usb/xhci.rs` | `read_op_u32` / `write_op_u32` | Bounded volatile MMIO operational register reads/writes for USB 3.0 xHCI host controller reset | xHCI Specification Rev 1.2 |
+| UNSAFE-0030 | `kernel/src/lib.rs` | `outb` / `inb` | Multiboot legacy stub COM1 UART I/O ports `0x3F8`/`0x3FD` | OSDev 16550 UART |
+| UNSAFE-0031 | `kernel/src/uefi_main.rs` | `outb` / `inb` | UEFI OVMF boot verification COM1 serial + QEMU `isa-debug-exit` port `0xF4` | UEFI 2.10; QEMU debug exit |
+| UNSAFE-0032 | `kernel/src/stress.rs` | `stress_scheduler_and_context_torture` `int3` | 250x intentional `#BP` trap stress torture verifying balanced IDT interrupt stack frame & `iretq` recovery | Intel SDM Vol. 2A `INT 3`; Vol. 3A §6.14 |

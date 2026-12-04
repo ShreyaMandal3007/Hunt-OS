@@ -15,6 +15,10 @@ run:
 run-gui:
 	make run-gui
 
+# Boot QEMU with external swtpm TPM 2.0 emulator socket (/tmp/hunt_swtpm/swtpm-sock)
+run-tpm:
+	make run-tpm
+
 # Run QEMU in debug mode (GDB server listening on :1234, paused waiting for debugger)
 debug:
 	make debug
@@ -55,6 +59,22 @@ test-leak:
 test-gui:
 	make test-gui
 
+# Run Security Hardening Suite (Hash Audit Log, Dead-Man Switch, TPM, TTD, Anomaly ML, Miri/ASan/Unsafe Budget)
+test-hardening:
+	make test-hardening
+
+# Run host unit & fixed-bug regression tests + in-kernel no_std unit & stress suite
+test-unit:
+	make test-unit
+
+# Run performance gates (boot < 1.0s to shell, kernel < 1MB, base ISO < 50MB without Tor)
+test-perf:
+	make test-perf
+
+# Run 24-hour soak test (override SOAK_SECONDS=N for quick runs)
+soak-24h:
+	make soak-24h
+
 # Run 100x QEMU Power-Cut LFS crash-consistency test
 test-powercut:
 	make test-powercut
@@ -62,6 +82,10 @@ test-powercut:
 # Run tamper-evident visualizer test (verifies identical boots and avalanche effect on 1-byte flip)
 test-tamper:
 	make test-tamper
+
+# Run hardware/hypervisor emulation matrix (Intel, AMD, KVM host, Q35, VMware SVGA, ISO, serial-less)
+test-hw-matrix:
+	make test-hw-matrix
 
 # Run all automated test suites (Step 0, Step 1 custom stages, UEFI, Limine, Multiboot, Tamper)
 test-all:

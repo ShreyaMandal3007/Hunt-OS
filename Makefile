@@ -17,7 +17,7 @@ RUST_LIB := $(TARGET_DIR)/x86_64-unknown-none/debug/libhunt_kernel.a
 STAGE1_BIN := $(TARGET_DIR)/stage1.bin
 STAGE2_BIN := $(TARGET_DIR)/stage2.bin
 INTERRUPTS_OBJ := $(TARGET_DIR)/interrupts.o
-KERNEL_ELF64 := $(TARGET_DIR)/x86_64-hunt/debug/hunt_kernel_elf
+KERNEL_ELF64 := $(TARGET_DIR)/x86_64-hunt/release/hunt_kernel_elf
 KERNEL_PADDED := $(TARGET_DIR)/kernel_padded.bin
 DISK_IMG := $(TARGET_DIR)/disk.img
 MBR_BIN := $(TARGET_DIR)/mbr512.bin
@@ -25,7 +25,7 @@ MBR_BIN := $(TARGET_DIR)/mbr512.bin
 UEFI_BIN := $(TARGET_DIR)/x86_64-unknown-uefi/debug/hunt_uefi.efi
 UEFI_ESP := $(TARGET_DIR)/uefi_esp.img
 
-.PHONY: all build run run-gui debug test test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-powercut test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
+.PHONY: all build run run-gui run-tpm debug iso test test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-hardening test-unit test-stress test-perf soak-24h test-powercut test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
 
 all: build disk uefi
 
@@ -55,23 +55,28 @@ $(STAGE2_BIN): boot/stage2.asm | $(TARGET_DIR)
 
 USER_HAPP := $(TARGET_DIR)/hello_app.happ
 
-$(USER_HAPP): userland/libc_lite/src/lib.rs userland/hello_app/src/main.rs userland/user.ld tools/sign_happ.py | $(TARGET_DIR)
+$(USER_HAPP): userland/libc_lite/src/lib.rs userland/hello_app/src/main.rs userland/anomaly_service/src/main.rs userland/anomaly_service/src/weights.rs userland/user.ld tools/sign_happ.py | $(TARGET_DIR)
 	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/hello_app/Cargo.toml --target x86_64-unknown-none --release --offline
 	$(OBJCOPY) --strip-all userland/hello_app/target/x86_64-unknown-none/release/hello_app $(TARGET_DIR)/hello_app.elf
-	python3 tools/sign_happ.py --elf $(TARGET_DIR)/hello_app.elf --out-dir $(TARGET_DIR)
+	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/anomaly_service/Cargo.toml --target x86_64-unknown-none --release --offline
+	$(OBJCOPY) --strip-all userland/anomaly_service/target/x86_64-unknown-none/release/anomaly_service $(TARGET_DIR)/anomaly_service.elf
+	python3 tools/sign_happ.py --elf $(TARGET_DIR)/hello_app.elf --anomaly-elf $(TARGET_DIR)/anomaly_service.elf --out-dir $(TARGET_DIR)
 
-$(KERNEL_ELF64): Cargo.toml rust-toolchain.toml $(USER_HAPP) kernel/src/main.rs kernel/src/gdt.rs kernel/src/idt.rs kernel/src/apic.rs kernel/src/interrupts.rs kernel/src/capability.rs kernel/src/syscall.rs kernel/src/app_loader.rs kernel/src/persona.rs kernel/src/tools.rs kernel/src/shell/mod.rs kernel/src/gui/mod.rs kernel/src/gui/compositor.rs kernel/src/gui/wm.rs kernel/src/gui/font.rs kernel/src/gui/trusted_input.rs kernel/src/drivers/framebuffer.rs kernel/src/crypto/mod.rs kernel/src/crypto/fde.rs kernel/src/crypto/shamir.rs kernel/src/crypto/duress.rs kernel/src/crypto/csprng.rs kernel/src/crypto/locked_keys.rs kernel/src/crypto/hw_mem_enc.rs kernel/src/crypto/dudect.rs kernel/src/crypto/vectors.rs kernel/src/drivers/mod.rs kernel/src/drivers/pci.rs kernel/src/drivers/net/e1000.rs kernel/src/drivers/storage/ata_pio.rs kernel/src/fs/mod.rs kernel/src/fs/vfs.rs kernel/src/fs/ext2.rs kernel/src/fs/lfs.rs kernel/src/fs/ephemeral.rs kernel/src/fs/scrub.rs kernel/src/fs/canary.rs kernel/src/net/mod.rs kernel/src/net/smol_stack.rs kernel/src/net/wireguard.rs kernel/src/net/wire_leak_probe.rs kernel/src/net/killswitch.rs kernel/src/net/identity.rs kernel/src/net/arti_tor.rs kernel/src/net/telemetry.rs boot/linker.ld $(TARGET_JSON) $(INTERRUPTS_OBJ)
-	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C opt-level=s -C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf
+$(KERNEL_ELF64): Cargo.toml rust-toolchain.toml $(USER_HAPP) kernel/src/main.rs kernel/src/no_std_tests.rs kernel/src/stress.rs kernel/src/audit_log.rs kernel/src/deadman.rs kernel/src/ttd.rs kernel/src/gdt.rs kernel/src/idt.rs kernel/src/apic.rs kernel/src/interrupts.rs kernel/src/capability.rs kernel/src/syscall.rs kernel/src/app_loader.rs kernel/src/persona.rs kernel/src/tools.rs kernel/src/shell/mod.rs kernel/src/gui/mod.rs kernel/src/gui/compositor.rs kernel/src/gui/wm.rs kernel/src/gui/font.rs kernel/src/gui/trusted_input.rs kernel/src/drivers/framebuffer.rs kernel/src/crypto/mod.rs kernel/src/crypto/tpm.rs kernel/src/crypto/fde.rs kernel/src/crypto/shamir.rs kernel/src/crypto/duress.rs kernel/src/crypto/csprng.rs kernel/src/crypto/locked_keys.rs kernel/src/crypto/hw_mem_enc.rs kernel/src/crypto/dudect.rs kernel/src/crypto/vectors.rs kernel/src/drivers/mod.rs kernel/src/drivers/pci.rs kernel/src/drivers/net/e1000.rs kernel/src/drivers/storage/ata_pio.rs kernel/src/fs/mod.rs kernel/src/fs/vfs.rs kernel/src/fs/ext2.rs kernel/src/fs/lfs.rs kernel/src/fs/ephemeral.rs kernel/src/fs/scrub.rs kernel/src/fs/canary.rs kernel/src/net/mod.rs kernel/src/net/smol_stack.rs kernel/src/net/wireguard.rs kernel/src/net/wire_leak_probe.rs kernel/src/net/killswitch.rs kernel/src/net/identity.rs kernel/src/net/arti_tor.rs kernel/src/net/telemetry.rs boot/linker.ld $(TARGET_JSON) $(INTERRUPTS_OBJ)
+	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release
 	$(OBJCOPY) --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_stripped.elf
 
 $(KERNEL_PADDED): $(KERNEL_ELF64)
-	dd if=/dev/zero of=$(KERNEL_PADDED) bs=512 count=2048 2>/dev/null
+	dd if=/dev/zero of=$(KERNEL_PADDED) bs=512 count=1680 2>/dev/null
 	dd if=$(TARGET_DIR)/hunt_kernel_stripped.elf of=$(KERNEL_PADDED) conv=notrunc 2>/dev/null
 
 $(DISK_IMG): $(STAGE1_BIN) $(STAGE2_BIN) $(KERNEL_PADDED)
 	cat $(STAGE1_BIN) $(STAGE2_BIN) $(KERNEL_PADDED) > $(DISK_IMG)
 
 disk: $(DISK_IMG)
+
+iso: disk
+	python3 tools/build_iso.py --disk $(DISK_IMG) --out $(TARGET_DIR)/hunt_base_no_tor.iso
 
 $(MBR_BIN): $(STAGE1_BIN)
 	cp $(STAGE1_BIN) $(MBR_BIN)
@@ -92,10 +97,13 @@ build: $(KERNEL_ELF32) $(DISK_IMG) $(MBR_BIN)
 run: disk
 	$(QEMU) -drive format=raw,file=$(DISK_IMG) -serial stdio -display none -device isa-debug-exit,iobase=0xf4,iosize=0x04; rc=$$?; if [ $$rc -eq 33 ]; then exit 0; else exit $$rc; fi
 
+run-tpm: disk
+	$(QEMU) -chardev socket,id=chrtpm,path=/tmp/hunt_swtpm/swtpm-sock -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0 -drive format=raw,file=$(DISK_IMG) -serial stdio -display none -device isa-debug-exit,iobase=0xf4,iosize=0x04; rc=$$?; if [ $$rc -eq 33 ]; then exit 0; else exit $$rc; fi
+
 run-gui: $(STAGE1_BIN) $(STAGE2_BIN) $(USER_HAPP) $(INTERRUPTS_OBJ)
-	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C opt-level=s -C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --features gui-hold
+	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release --features gui-hold
 	$(OBJCOPY) --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_gui.elf
-	dd if=/dev/zero of=$(TARGET_DIR)/kernel_gui_padded.bin bs=512 count=2048 2>/dev/null
+	dd if=/dev/zero of=$(TARGET_DIR)/kernel_gui_padded.bin bs=512 count=1680 2>/dev/null
 	dd if=$(TARGET_DIR)/hunt_kernel_gui.elf of=$(TARGET_DIR)/kernel_gui_padded.bin conv=notrunc 2>/dev/null
 	cat $(STAGE1_BIN) $(STAGE2_BIN) $(TARGET_DIR)/kernel_gui_padded.bin > $(TARGET_DIR)/disk_gui.img
 	$(QEMU) -vga std -drive format=raw,file=$(TARGET_DIR)/disk_gui.img -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04; rc=$$?; if [ $$rc -eq 33 ]; then exit 0; else exit $$rc; fi
@@ -142,6 +150,24 @@ test-gui: disk
 	@chmod +x tests/test_gui_milestone.sh
 	@./tests/test_gui_milestone.sh
 
+test-hardening: disk
+	@chmod +x tests/test_hardening.sh
+	@./tests/test_hardening.sh
+
+test-unit: disk
+	@chmod +x tests/test_unit_and_stress.sh
+	@./tests/test_unit_and_stress.sh
+
+test-stress: test-unit
+
+test-perf: iso
+	@chmod +x tests/test_perf_gates.sh tools/perf_gates.py
+	@./tests/test_perf_gates.sh
+
+soak-24h: disk
+	@chmod +x tests/soak_24h.sh
+	@./tests/soak_24h.sh
+
 test-powercut: disk
 	@chmod +x tests/test_powercut.sh
 	@./tests/test_powercut.sh
@@ -168,9 +194,13 @@ test-tamper: disk
 	@chmod +x tests/test_tamper.sh
 	@./tests/test_tamper.sh
 
+test-hw-matrix: iso
+	@chmod +x tests/test_hw_matrix.sh
+	@./tests/test_hw_matrix.sh
+
 test: test-step0
 
-test-all: test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-custom test-uefi test-limine test-legacy test-tamper
+test-all: test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-hardening test-unit test-perf test-hw-matrix test-custom test-uefi test-limine test-legacy test-tamper
 
 clean:
 	rm -rf $(TARGET_DIR)

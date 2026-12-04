@@ -119,23 +119,30 @@ init_serial:
 ; Print null-terminated string at DS:SI to COM1
 print_serial:
     push ax
+    push cx
     push dx
 .loop:
     lodsb
     test al, al
     jz .done
     mov ah, al
+    mov cx, 0xFFFF
 .wait:
     mov dx, 0x3FD
     in al, dx
     test al, 0x20
-    jz .wait
+    jnz .tx
+    dec cx
+    jnz .wait
+    jmp .loop                   ; Timed out (no COM1 UART on laptop): skip gracefully
+.tx:
     mov dl, 0xF8
     mov al, ah
     out dx, al
     jmp .loop
 .done:
     pop dx
+    pop cx
     pop ax
     ret
 

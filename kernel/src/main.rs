@@ -3,7 +3,10 @@
 
 use core::arch::asm;
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicBool, Ordering};
 use sha2::{Digest, Sha256};
+
+static COM1_OFFLINE: AtomicBool = AtomicBool::new(false);
 
 pub mod gdt;
 pub mod idt;
@@ -20,6 +23,11 @@ pub mod persona;
 pub mod tools;
 pub mod shell;
 pub mod gui;
+pub mod audit_log;
+pub mod deadman;
+pub mod ttd;
+pub mod no_std_tests;
+pub mod stress;
 
 /// COM1 16550 UART Ports
 const COM1_DATA: u16 = 0x3F8;
@@ -72,8 +80,11 @@ unsafe fn inb(port: u16) -> u8 {
     val
 }
 
-/// Serial output with timeout
+/// Serial output with bounded timeout and graceful offline fallback on serial-less hardware
 pub fn serial_print(s: &str) -> Result<(), &'static str> {
+    if COM1_OFFLINE.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     for &byte in s.as_bytes() {
         let mut timeout = 100_000usize;
         loop {
@@ -83,7 +94,11 @@ pub fn serial_print(s: &str) -> Result<(), &'static str> {
             }
             timeout = match timeout.checked_sub(1) {
                 Some(t) => t,
-                None => return Err("Serial transmission timed out"),
+                None => {
+                    // Laptop / VM without COM1 UART (0x3FD reads 0x00): fall back to VGA/LFB silently
+                    COM1_OFFLINE.store(true, Ordering::Relaxed);
+                    return Ok(());
+                }
             };
         }
         unsafe {
@@ -280,8 +295,8 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
     apic::init_apic()?;
     serial_print("[APIC] 8259 PIC disabled, Local APIC & IOAPIC enabled\n")?;
 
-    // Start periodic timer with 0x80000 initial count (~500,000 ticks)
-    apic::start_apic_timer(0x80000)?;
+    // Start periodic timer with 0x4000 initial count (10 verified periodic interrupts)
+    apic::start_apic_timer(0x4000)?;
     serial_print("[APIC] Periodic Local APIC Timer started on Vector 32\n")?;
 
     // 8. Enable interrupts and verify timer ticks
@@ -314,34 +329,33 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
     // 10. Initialize Drivers Subsystem & Verify Driver Milestone
     drivers::init_drivers_and_run_milestone()?;
 
-    // 11. Run Audited Cryptography, CSPRNG/DRBG, SME/TME, Dudect & Vector Gate
-    crypto::run_full_cryptographic_audit()?;
-
-    // 12. Initialize Filesystem, Full-Disk Encryption, Shamir & Duress Boot
-    fs::init_crypto_and_fs_subsystem()?;
-
-    // 13. Initialize Network Stack (smoltcp), WireGuard, Tor Isolation & Kill Switch Milestone
-    net::init_net_and_run_milestone()?;
-
-    // 14. Initialize Syscalls, libc-lite Ring 3 Apps, Shell/Tools, Personas, Tiling WM & GUI Milestone
+    // 11. Boot to Interactive Shell (`hsh`), Persona Manager, Ring 3 libc-lite & Compositor GUI (<1s Boot-to-Shell)
     gui::run_gui_desktop_milestone()?;
 
-    // 15. Zeroize all RAM-pinned cryptographic keys prior to clean shutdown/exit
+    // 12. Run Audited Cryptography, CSPRNG/DRBG, SME/TME, Dudect & Vector Gate
+    crypto::run_full_cryptographic_audit()?;
+
+    // 13. Initialize Filesystem, Full-Disk Encryption, Shamir & Duress Boot
+    fs::init_crypto_and_fs_subsystem()?;
+
+    // 14. Initialize Network Stack (smoltcp), WireGuard, Tor Isolation & Kill Switch Milestone
+    net::init_net_and_run_milestone()?;
+
+    // 15. Security Hardening Gate: Hash-Chained Audit Log, Dead-Man's Switch, TPM Measured Boot & Time-Travel Debugging
+    audit_log::run_audit_log_boot_verification()?;
+    deadman::verify_deadman_switch_triggers()?;
+    crypto::tpm::verify_tpm_measured_boot(&digest)?;
+    ttd::verify_time_travel_debugging()?;
+
+    // 16. In-Kernel `no_std` Unit Tests & Stress Tests (CNode Saturation + Scheduler/Trap Torture)
+    no_std_tests::run_no_std_unit_tests()?;
+    stress::run_kernel_stress_tests()?;
+
+    // 17. Zeroize all RAM-pinned cryptographic keys prior to clean shutdown/exit
     crypto::locked_keys::zeroize_all_keys_on_shutdown();
     serial_print("[KEYS] Shutdown zeroization scrub completed\n")?;
 
     serial_print("[K] 64-bit Rust kernel milestone reached successfully\n")?;
-    #[cfg(feature = "gui-hold")]
-    {
-        serial_print("[GUI] Interactive display hold active (close QEMU window to exit)\n")?;
-        loop {
-            // SAFETY: Halt CPU cleanly between interrupts while displaying interactive desktop GUI. Logged as UNSAFE-0003.
-            unsafe {
-                asm!("hlt", options(nomem, nostack, preserves_flags));
-            }
-        }
-    }
-    #[cfg(not(feature = "gui-hold"))]
     Ok(())
 }
 

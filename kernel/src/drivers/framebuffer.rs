@@ -87,10 +87,11 @@ impl Framebuffer {
 
     /// Draw a single pixel in 32-bit RGBA linear framebuffer
     pub fn put_pixel(&self, x: usize, y: usize, color: u32) {
-        if self.base == 0 || x >= self.width || y >= self.height {
+        if self.base == 0 || (self.base & 3) != 0 || x >= self.width || y >= self.height {
             return;
         }
         let offset = y * (self.pitch / 4) + x;
+        // SAFETY: self.base is verified 4-byte aligned, mapped MMIO/LFB bounds, and (x, y) is checked within (width, height). Logged as UNSAFE-0010.
         unsafe {
             write_volatile((self.base as *mut u32).add(offset), color);
         }
