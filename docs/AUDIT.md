@@ -233,3 +233,51 @@ According to Rule 12:
   - `make test-fs` / `just test-fs`: Verifies all 9 FS/Crypto features and Real vs Decoy passphrase boot milestone.
   - `make test-powercut` / `just test-powercut`: Kills QEMU mid-write 100 times and verifies LFS consistency on every recovery.
   - `make test-all` / `just test-all`: Passes all automated test suites.
+
+## Phase 3 - Cryptography Gate: Audited RustCrypto Suite, RDRAND+Jitter CSPRNG, Official Vectors, Dudect, RAM-Only Keys & SME/TME
+- **Date**: 2026-12-03
+- **Scope**:
+  - `docs/CRYPTO.md` & `crypto/README.md`: Documented every cryptographic primitive and its backing crate & version (`sha2 0.10.9`, `blake2 0.10.6`, `blake3 1.5.5`, `chacha20poly1305 0.10.1`, `aes-gcm 0.10.3`, `aes 0.8.4`, `x25519-dalek 2.0.1`, `ed25519-dalek 2.2.0`, `argon2 0.5.3`, `hkdf 0.12.4`, `rand_chacha 0.3.1`, `rand_core 0.6.4`, `zeroize 1.8.1`, `subtle 2.6.1`).
+  - `kernel/src/crypto/csprng.rs`: CSPRNG seeded from `CPUID`-gated hardware `RDRAND` (bounded 10-retry loop) + `LFENCE; RDTSC` CPU jitter entropy, mixed via `Hkdf::<Sha256>` into `rand_chacha::ChaCha20Rng`.
+  - `kernel/src/crypto/vectors.rs`: Official RFC / NIST / Wycheproof test vector gate executed on boot and in CI across all primitives (FIPS 180-4 SHA-256/512, RFC 7693 BLAKE2b/2s, BLAKE3 KAT, RFC 8439 ChaCha20-Poly1305, NIST CAVP AES-256-GCM + Wycheproof tamper rejection, RFC 7748 X25519, RFC 8032 Ed25519 + strict malleability rejection, RFC 9106 Argon2id, RFC 5869 HKDF-SHA256, ChaCha20Rng KAT).
+  - `kernel/src/crypto/dudect.rs`: Dudect-style serialized `RDTSC` side-channel verifier with aligned single-slot probing, alternating execution order, outlier cropping, and integer fixed-point Welch's *t*-test (`|t| < 4.50`).
+  - `kernel/src/crypto/locked_keys.rs`: RAM-only, `mlock`-equivalent (`is_mlocked: true`) `LockedKey` and pinned kernel vault scrubbed on `Drop`, clean shutdown, and kernel panic (`zeroize_all_keys_on_shutdown()`).
+  - `kernel/src/crypto/hw_mem_enc.rs`: CPUID detection & MSR activation for AMD SME (`0x8000001F`, `MSR_K8_SYSCFG`) and Intel TME (`0x07:ECX[13]`, `IA32_TME_ACTIVATE`).
+  - `tests/test_crypto_audit.sh` & `.github/workflows/ci.yml`: Automated QEMU crypto gate across both default CPU and `-cpu qemu64,+rdrand`.
+- **Test Gate**:
+  - `make test-crypto` / `just test-crypto`: Passes all 10 primitive vector suites, CSPRNG, dudect, and shutdown wipe.
+  - `make test-all` / `just test-all`: Passes all 11 automated test suites.
+
+## Phase 4 - Networking & Anonymity: smoltcp, WireGuard Noise_IKpsk2, Arti/Tor Isolation & Kernel Kill Switch
+- **Date**: 2026-12-03
+- **Scope**:
+  - `kernel/src/net/smol_stack.rs`: Integrated `smoltcp v0.11.0` (`no_std`, zero-alloc static socket buffers) with Ethernet/ARP, IPv4, IPv6/NDISC, DHCPv4, DNS, UDP, and TCP loopback over `KillSwitchEthernetPhy`.
+  - `kernel/src/net/identity.rs`: Capability-enforced per-app virtual network identities (`virtual_mac`, IPv4/IPv6 CIDR, route policy) with CSPRNG-randomized per-session MAC & hostname plus `CoarseJitteredClock` timing quantization.
+  - `kernel/src/net/killswitch.rs`: Fail-closed `KernelKillSwitch` dropping all clearnet/un-tunneled packets whenever the assigned tunnel is down; verified mid-transfer by killing the tunnel during active `smoltcp` traffic.
+  - `kernel/src/net/wireguard.rs`: WireGuard `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s` implemented strictly to spec over `x25519-dalek`, `chacha20poly1305`, `blake2::Blake2s256`, and `zeroize`; verified against §5.4 initial chaining/hash vectors (`WG_INIT_CHAIN_KEY`, `WG_INIT_HASH`), bidirectional encrypted transport, and nonce replay rejection.
+  - `kernel/src/net/arti_tor.rs`: One-click Tor toggle + per-app `ArtiTorController` SOCKS5 stream isolation tokens (`userland` Arti `arti-client` runtime documented as awaiting the `libc-lite`/`std` port).
+  - `kernel/src/net/telemetry.rs`: Optional keystroke timing obfuscation toggle (cadence bucket scheduler) and `LivePacketViewer` ring buffer. Cover traffic explicitly documented as post-v1.0.
+  - `tests/test_net.sh`: Automated QEMU milestone test confirming two distinct-identity apps (App 1 routed over Tor/Arti, App 2 over WireGuard/`smoltcp`) and fail-closed mid-transfer kill switch drops.
+- **Architectural References**:
+  - Donenfeld, Jason A. (2017): "WireGuard: Next Generation Kernel Network Tunnel" (§5.4 `Noise_IKpsk2`).
+  - Perrin, Trevor (2018): The Noise Protocol Framework.
+  - `smoltcp v0.11.0` Bare-Metal Network Stack Specification.
+- **Test Gate**:
+  - `make test-net` / `just test-net`: Passes all networking & milestone checks with exit code 33.
+  - `make test-leak` / `just test-leak`: Boots QEMU with `-device e1000` + `-object filter-dump` host PCAP capture and verifies via `net/vps/external_leak_audit.py` (`tshark`/`tcpdump`/Python) that real encrypted WireGuard Type 1 & Type 4 frames traverse the wire with 0 IP, DNS, WebRTC/STUN, plaintext payload, or EEPROM MAC leaks.
+  - `make test-all` / `just test-all`: Passes all 13 automated test suites.
+- **VPS & Time-Box Plan (`docs/NET_VPS_LEAK_TEST.md`)**: Documented cheap VPS `wg-quick@wg0` + `nftables` runbook (`net/vps/setup_wg_vps.sh`) and strict **4-week hard time-box** (Weeks 1–2 WireGuard NIC RX/VPS; Weeks 3–4 Ring 3 `libc-lite`/`std` + Arti).
+
+## Phase 5 - Userland (`libc-lite`), Signed Apps (`.happ`), Shell/Tools, Personas & Tiling Desktop GUI
+- **Date**: 2026-12-03
+- **Scope**:
+  - `userland/libc_lite` & `userland/hello_app`: Ported `no_std` `libc-lite` C-ABI/syscall runtime (`_start`, `write`, `read`, `exit`, `getpid`, `clock_gettime`, `cap_identify`, `malloc`/`free`, string/mem ops) and compiled standalone Ring 3 ELF64 (`target/hello_app.elf` linked at `0x00800000`).
+  - `boot/interrupts.asm` & `kernel/src/syscall.rs`: Implemented native x86_64 `IA32_STAR`/`LSTAR`/`FMASK`/`EFER.SCE` `syscall`/`sysretq` gate, isolated `PD1[4]` (`0x800000..0x9FFFFF`) Ring 3 arena leaving kernel `0x100000` Supervisor-only (`U=0`), pointer bounds validation, and CPL=3 `iretq` trampoline (`UNSAFE-0018`).
+  - `tools/sign_happ.py` & `kernel/src/app_loader.rs`: Implemented `.happ` signed application format + `CapabilityManifest` and Ed25519 loader verification; verified unsigned and signed-but-over-privileged manifests are refused while `hello_limited_app.happ` executes in Ring 3 and is denied Camera access (`-13 EACCES`).
+  - `kernel/src/persona.rs`: Implemented `PersonaManager` switching encrypted route (`TorArtiCircuit` / `WireGuardTunnel`), coarse clock offsets, cross-persona isolated VFS namespaces, and quick-settings defaults (`Anon-Tor`, `Work-WG`, `Research`).
+  - `kernel/src/tools.rs` & `kernel/src/shell/mod.rs`: Implemented `hsh` shell (history, tab completion, `|` pipes, `&` jobs/`jobs`/`fg`/`kill`, ANSI colors, `let`/`if`/`for` scripting) and built-in `hex`, `disasm`, `kmem`, and `why` tools (`UNSAFE-0019`).
+  - `kernel/src/drivers/framebuffer.rs` & `kernel/src/gui/`: Added Bochs VBE `1024x768x32` linear framebuffer init (`UNSAFE-0020`), `5x7` bitmap font, minimal compositor with non-overlayable top kernel bar + tamper-evident hardware privacy indicator, Master-Stack Tiling WM, pointer cursor, Terminal window, Quick-Settings panel (`Wi-Fi`, `Bluetooth`, `VPN`, `Tor`, `Persona`, `Camera`, `Mic`), and hardware Secure Attention Sequence (`Ctrl+Alt+Home`) Trusted Input Path.
+- **Test Gate**:
+  - `make test-gui` / `just test-gui`: Executes all Ring 3 `libc-lite`, `.happ`, Persona, Shell/Tool, Tiling WM, Trusted Input, and Tor/VPN GUI toggle assertions in QEMU `-vga std` with exit code `33`.
+  - `make run-gui` / `just run-gui`: Interactive Bochs VBE graphical desktop build (`--features gui-hold`).
+  - `make test-all` / `just test-all`: Passes all 14 automated test suites.

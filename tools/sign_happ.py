@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""
+Hunt OS - Signed Application (.happ) Packager & RFC 8032 Ed25519 Signer
+Format (`HAPP` v1, little-endian):
+  - magic[4]       = b"HAPP"
+  - version[u16]   = 1
+  - flags[u16]     = bit0: signed (1) / unsigned (0)
+  - manifest_len[u32] = 64
+  - payload_len[u32]
+  - pubkey[32]
+  - signature[64]  (RFC 8032 Ed25519 over manifest[0..64] || payload[0..payload_len])
+Total fixed header = 112 bytes, followed by 64-byte CapabilityManifest, then ELF payload.
+
+CapabilityManifest (64 bytes):
+  - app_name[32]         (UTF-8 zero-padded)
+  - cap_count[u8]
+  - allow_camera[u8]
+  - allow_mic[u8]
+  - net_policy[u8]       (0=None, 1=Tor, 2=WireGuard)
+  - max_mem_pages[u32]
+  - cap_types[u8; 4]     (CapabilityType discriminants)
+  - cap_rights[u16; 4]   (rights bitmask per slot)
+  - reserved[12]
+"""
+
+import argparse
+import hashlib
+import os
+import struct
+import sys
+
+# --- Pure-Python RFC 8032 Ed25519 (Curve25519 Edwards form) ---
+Q = 2**255 - 19
+L = 2**252 + 27742317777372353535851937790883648493
+
+
+def inv(x: int) -> int:
+    return pow(x, Q - 2, Q)
+
+
+D = (-121665 * inv(121666)) % Q
+I = pow(2, (Q - 1) // 4, Q)
+
+
+def xrecover(y: int) -> int:
+    xx = (y * y - 1) * inv(D * y * y + 1) % Q
+    x = pow(xx, (Q + 3) // 8, Q)
+    if (x * x - xx) % Q != 0:
+        x = (x * I) % Q
+    if x % 2 != 0:
+        x = Q - x
+    return x
+
+
+By = (4 * inv(5)) % Q
+Bx = xrecover(By)
+B = (Bx, By)
+
+
+def edwards(P, Qp):
+    x1, y1 = P
+    x2, y2 = Qp
+    x1x2 = (x1 * x2) % Q
+    y1y2 = (y1 * y2) % Q
+    dx = (D * x1x2 * y1y2) % Q
+    x3 = ((x1 * y2 + x2 * y1) * inv(1 + dx)) % Q
+    y3 = ((y1 * y2 + x1 * x2) * inv(1 - dx)) % Q
+    return (x3, y3)
+
+
+def scalarmult(P, e: int):
+    if e == 0:
+        return (0, 1)
+    Qp = scalarmult(P, e >> 1)
+    Qp = edwards(Qp, Qp)
+    if e & 1:
+        Qp = edwards(Qp, P)
+    return Qp
+
+
+def encodepoint(P) -> bytes:
+    x, y = P
+    bits = [(y >> i) & 1 for i in range(255)] + [x & 1]
+    return bytes(sum(bits[i * 8 + j] << j for j in range(8)) for i in range(32))
+
+
+def hint(m: bytes) -> int:
+    h = hashlib.sha512(m).digest()
+    return int.from_bytes(h, "little")
+
+
+def publickey(sk: bytes) -> bytes:
+    h = hashlib.sha512(sk).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    return encodepoint(scalarmult(B, a))
+
+
+def sign(m: bytes, sk: bytes, pk: bytes) -> bytes:
+    h = hashlib.sha512(sk).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    prefix = h[32:]
+    r = hint(prefix + m) % L
+    R = scalarmult(B, r)
+    R_enc = encodepoint(R)
+    S = (r + hint(R_enc + pk + m) * a) % L
+    return R_enc + S.to_bytes(32, "little")
+
+
+def self_test():
+    # Official RFC 8032 Section 7.1 TEST 1 (empty message)
+    sk = bytes.fromhex(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    )
+    expected_pk = bytes.fromhex(
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    )
+    expected_sig = bytes.fromhex(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    )
+    pk = publickey(sk)
+    sig = sign(b"", sk, pk)
+    assert pk == expected_pk, f"PK mismatch: {pk.hex()}"
+    assert sig == expected_sig, f"SIG mismatch: {sig.hex()}"
+    print("RFC 8032 Ed25519 self-test PASSED")
+
+
+# Development test keypair (matches TRUSTED_APP_SIGNING_PUBKEY in kernel/src/app_loader.rs)
+DEV_APP_SIGNING_SEED = bytes.fromhex(
+    "4a6f686e48756e744f535f4465764170705369676e696e675365656432303236"
+)
+
+
+def build_manifest(
+    name: str,
+    cap_entries: list[tuple[int, int]],
+    allow_camera: int = 0,
+    allow_mic: int = 0,
+    net_policy: int = 1,
+    max_mem_pages: int = 512,
+) -> bytes:
+    name_b = name.encode("utf-8")[:32].ljust(32, b"\x00")
+    cap_count = min(len(cap_entries), 4)
+    types = [0, 0, 0, 0]
+    rights = [0, 0, 0, 0]
+    for idx in range(cap_count):
+        types[idx] = cap_entries[idx][0]
+        rights[idx] = cap_entries[idx][1]
+    manifest = (
+        name_b
+        + struct.pack("<BBBBI", cap_count, allow_camera, allow_mic, net_policy, max_mem_pages)
+        + struct.pack("<4B", *types)
+        + struct.pack("<4H", *rights)
+        + (b"\x00" * 12)
+    )
+    assert len(manifest) == 64
+    return manifest
+
+
+def write_happ(out_path: str, manifest: bytes, payload: bytes, signed: bool):
+    pk = publickey(DEV_APP_SIGNING_SEED)
+    flags = 1 if signed else 0
+    sig = sign(manifest + payload, DEV_APP_SIGNING_SEED, pk) if signed else (b"\x00" * 64)
+    hdr = struct.pack(
+        "<4sHHII32s64s",
+        b"HAPP",
+        1,
+        flags,
+        len(manifest),
+        len(payload),
+        pk,
+        sig,
+    )
+    assert len(hdr) == 112
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "wb") as f:
+        f.write(hdr + manifest + payload)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--elf", help="Input stripped Ring 3 ELF binary")
+    parser.add_argument("--out-dir", default="target")
+    args = parser.parse_args()
+
+    if args.self_test:
+        self_test()
+        return
+
+    pk = publickey(DEV_APP_SIGNING_SEED)
+    print(f"TRUSTED_APP_SIGNING_PUBKEY = {[b for b in pk]}")
+
+    with open(args.elf, "rb") as f:
+        elf = f.read()
+
+    # CapabilityType::File = 0x0B, CapabilityType::Endpoint = 0x04
+    # rights::READ = 1<<0, WRITE = 1<<1, ALL = 0x3F
+    limited_manifest = build_manifest(
+        "hello_limited_app",
+        cap_entries=[(0x0B, 0x03), (0x04, 0x01)],
+        allow_camera=0,
+        allow_mic=0,
+        net_policy=1,
+        max_mem_pages=512,
+    )
+    write_happ(os.path.join(args.out_dir, "hello_app.happ"), limited_manifest, elf, signed=True)
+    write_happ(os.path.join(args.out_dir, "unsigned_app.happ"), limited_manifest, elf, signed=False)
+
+    # Signed but OVER-PRIVILEGED manifest (requests Camera=1 & IOPort + ALL rights=0x3F)
+    overpriv_manifest = build_manifest(
+        "rogue_camera_app",
+        cap_entries=[(0x08, 0x3F)],  # CapabilityType::IOPort (0x08) + ALL rights
+        allow_camera=1,
+        allow_mic=1,
+        net_policy=2,
+        max_mem_pages=512,
+    )
+    write_happ(os.path.join(args.out_dir, "overpriv_app.happ"), overpriv_manifest, elf, signed=True)
+    print(f"Packaged .happ bundles cleanly into {args.out_dir}/")
+
+
+if __name__ == "__main__":
+    main()

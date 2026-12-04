@@ -33,7 +33,7 @@ jobs:
           components: rust-src,llvm-tools-preview
 
       - name: Install Just runner
-        uses: extra-actions/setup-just@v2
+        uses: extractions/setup-just@v4
 
       - name: Build Hunt OS (custom target x86_64-hunt, BIOS MBR, UEFI)
         run: |
@@ -43,6 +43,10 @@ jobs:
         run: |
           just test
 
-      - name: Full Test Suite (BIOS custom stages, UEFI OVMF, Limine feature check)
+      - name: Full Test Suite (BIOS custom stages, Drivers, Crypto Vectors & Dudect, FS/Duress, UEFI, Limine)
         run: |
           just test-all
+
+      - name: Filesystem 100x Mid-Write Power-Cut Consistency Test
+        run: |
+          just test-powercut

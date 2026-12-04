@@ -5,11 +5,40 @@
 // - Kernel-drawn tamper-evident privacy indicator (non-overlayable by apps)
 // ============================================================================
 
+use core::arch::asm;
 use core::ptr::write_volatile;
+use crate::drivers::pci;
 use crate::serial_print;
 
 const VGA_TEXT_BUFFER: *mut u8 = 0xB8000 as *mut u8;
 const VGA_WIDTH: usize = 80;
+const VBE_DISPI_IOPORT_INDEX: u16 = 0x01CE;
+const VBE_DISPI_IOPORT_DATA: u16 = 0x01CF;
+const VBE_DISPI_INDEX_ID: u16 = 0;
+const VBE_DISPI_INDEX_XRES: u16 = 1;
+const VBE_DISPI_INDEX_YRES: u16 = 2;
+const VBE_DISPI_INDEX_BPP: u16 = 3;
+const VBE_DISPI_INDEX_ENABLE: u16 = 4;
+
+#[inline]
+unsafe fn vbe_write(index: u16, val: u16) {
+    // SAFETY: Verified Bochs VBE DISPI I/O ports 0x01CE/0x01CF (QEMU Standard VGA 0x1234:0x1111). Logged as UNSAFE-0020.
+    unsafe {
+        asm!("out dx, ax", in("dx") VBE_DISPI_IOPORT_INDEX, in("ax") index, options(nomem, nostack, preserves_flags));
+        asm!("out dx, ax", in("dx") VBE_DISPI_IOPORT_DATA, in("ax") val, options(nomem, nostack, preserves_flags));
+    }
+}
+
+#[inline]
+unsafe fn vbe_read(index: u16) -> u16 {
+    let val: u16;
+    // SAFETY: Verified Bochs VBE DISPI I/O ports 0x01CE/0x01CF. Logged as UNSAFE-0020.
+    unsafe {
+        asm!("out dx, ax", in("dx") VBE_DISPI_IOPORT_INDEX, in("ax") index, options(nomem, nostack, preserves_flags));
+        asm!("in ax, dx", in("dx") VBE_DISPI_IOPORT_DATA, out("ax") val, options(nomem, nostack, preserves_flags));
+    }
+    val
+}
 
 pub struct Framebuffer {
     pub base: u64,
@@ -28,6 +57,32 @@ impl Framebuffer {
             pitch,
             bpp,
         }
+    }
+
+    /// Detect QEMU Bochs VBE Standard VGA (0x1234:0x1111) and arm a 32-bpp Linear Framebuffer.
+    pub fn init_bochs_vbe(width: usize, height: usize) -> Result<Self, &'static str> {
+        if let Some(dev) = pci::find_pci_device(0x1234, 0x1111) {
+            if dev.is_authorized && (dev.bar0 & 0x01) == 0 {
+                let lfb_phys = (dev.bar0 & 0xFFFF_FFF0) as u64;
+                if lfb_phys >= 0xC000_0000 && lfb_phys <= 0xFF00_0000 {
+                    // SAFETY: Initializing Bochs VBE DISPI mode (1024x768x32) after PCI BAR0 bounds validation. Logged as UNSAFE-0020.
+                    let id = unsafe { vbe_read(VBE_DISPI_INDEX_ID) };
+                    if (0xB0C0..=0xB0C5).contains(&id) {
+                        pci::enable_bus_master_and_mmio(dev.bus, dev.slot, dev.func);
+                        unsafe {
+                            vbe_write(VBE_DISPI_INDEX_ENABLE, 0x0000);
+                            vbe_write(VBE_DISPI_INDEX_XRES, width as u16);
+                            vbe_write(VBE_DISPI_INDEX_YRES, height as u16);
+                            vbe_write(VBE_DISPI_INDEX_BPP, 32);
+                            vbe_write(VBE_DISPI_INDEX_ENABLE, 0x0041); // VBE_DISPI_ENABLED | LFB_ENABLED
+                        }
+                        serial_print("[FB] Bochs VBE linear framebuffer initialized (1024x768x32)\n")?;
+                        return Ok(Self::new(lfb_phys, width, height, width * 4, 32));
+                    }
+                }
+            }
+        }
+        Ok(Self::new(0, width, height, width * 4, 32))
     }
 
     /// Draw a single pixel in 32-bit RGBA linear framebuffer

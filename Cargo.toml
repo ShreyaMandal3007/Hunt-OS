@@ -19,6 +19,7 @@ path = "kernel/src/uefi_main.rs"
 [features]
 default = []
 limine = ["dep:limine"]
+gui-hold = []
 
 [dependencies]
 sha2 = { version = "0.10.8", default-features = false, features = ["force-soft"] }
@@ -36,6 +37,7 @@ subtle = { version = "2.6.1", default-features = false }
 zeroize = { version = "=1.8.1", default-features = false }
 zeroize_derive = { version = "=1.4.2" }
 base64ct = { version = "=1.6.0", default-features = false }
+smoltcp = { version = "=0.11.0", default-features = false, features = ["medium-ethernet", "proto-ipv4", "proto-ipv6", "proto-dhcpv4", "proto-dns", "socket-tcp", "socket-udp", "socket-dhcpv4", "socket-dns"] }
 limine = { version = "0.5.0", optional = true }
 
 [target.'cfg(target_os = "uefi")'.dependencies]

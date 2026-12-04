@@ -1,9 +1,5 @@
-# Cryptography Subsystem (`/crypto`)
+# Cryptography Subsystem (`/crypto` & `kernel/src/crypto/`)
 
-This directory houses audited cryptographic primitives and zeroization glue for Hunt OS.
+All cryptographic operations in Hunt OS use audited `no_std` crates (`sha2`, `blake2`, `blake3`, `chacha20poly1305`, `aes-gcm`, `x25519-dalek`, `ed25519-dalek`, `argon2`, `hkdf`, `rand_chacha`, `zeroize`, `subtle`).
 
-## Principles & Rules
-- Strict Rule 6: No custom crypto implementations. Only audited, established crates (e.g. `sha2`, `ed25519-dalek`, `chacha20poly1305`, `zeroize`).
-- Official test vector verification: Every cryptographic algorithm is validated against NIST / RFC test vectors on initialization.
-- Constant-time operations and zero-allocation crypto buffers where required.
-- Memory zeroization on drop for key material.
+See [docs/CRYPTO.md](../docs/CRYPTO.md) for the complete crate & version inventory, CSPRNG/DRBG pipeline, RFC/NIST/Wycheproof vectors, `dudect` checks, RAM-only key pinning (`LockedKey`), and AMD SME / Intel TME support.

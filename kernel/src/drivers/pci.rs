@@ -53,6 +53,54 @@ pub fn pci_read_u16(bus: u8, slot: u8, func: u8, offset: u8) -> u16 {
     }
 }
 
+pub fn pci_write_u32(bus: u8, slot: u8, func: u8, offset: u8, val: u32) {
+    let address = (1u32 << 31)
+        | ((bus as u32) << 16)
+        | ((slot as u32) << 11)
+        | ((func as u32) << 8)
+        | ((offset as u32) & 0xFC);
+
+    unsafe {
+        outl(PCI_CONFIG_ADDRESS, address);
+        outl(PCI_CONFIG_DATA, val);
+    }
+}
+
+/// Enable PCI Memory Space (bit 1) and Bus Master (bit 2) for DMA-capable NICs
+pub fn enable_bus_master_and_mmio(bus: u8, slot: u8, func: u8) {
+    let cmd_status = pci_read_u32(bus, slot, func, 0x04);
+    let updated = cmd_status | 0x0000_0006;
+    pci_write_u32(bus, slot, func, 0x04, updated);
+}
+
+/// Locate the first matching PCI device on Bus 0 matching (vendor_id, device_id)
+pub fn find_pci_device(target_vendor: u16, target_device: u16) -> Option<PciDevice> {
+    for slot in 0..32u8 {
+        let vendor = pci_read_u16(0, slot, 0, 0x00);
+        if vendor == 0xFFFF || vendor == 0x0000 {
+            continue;
+        }
+        let device = pci_read_u16(0, slot, 0, 0x02);
+        if vendor == target_vendor && device == target_device {
+            let class_rev = pci_read_u32(0, slot, 0, 0x08);
+            let bar0 = pci_read_u32(0, slot, 0, 0x10);
+            return Some(PciDevice {
+                bus: 0,
+                slot,
+                func: 0,
+                vendor_id: vendor,
+                device_id: device,
+                class_code: (class_rev >> 24) as u8,
+                subclass: (class_rev >> 16) as u8,
+                prog_if: (class_rev >> 8) as u8,
+                bar0,
+                is_authorized: is_device_in_manifest(vendor, device),
+            });
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PciDevice {
     pub bus: u8,

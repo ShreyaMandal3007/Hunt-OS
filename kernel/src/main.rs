@@ -13,6 +13,13 @@ pub mod capability;
 pub mod crypto;
 pub mod drivers;
 pub mod fs;
+pub mod net;
+pub mod syscall;
+pub mod app_loader;
+pub mod persona;
+pub mod tools;
+pub mod shell;
+pub mod gui;
 
 /// COM1 16550 UART Ports
 const COM1_DATA: u16 = 0x3F8;
@@ -313,11 +320,28 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
     // 12. Initialize Filesystem, Full-Disk Encryption, Shamir & Duress Boot
     fs::init_crypto_and_fs_subsystem()?;
 
-    // 13. Zeroize all RAM-pinned cryptographic keys prior to clean shutdown/exit
+    // 13. Initialize Network Stack (smoltcp), WireGuard, Tor Isolation & Kill Switch Milestone
+    net::init_net_and_run_milestone()?;
+
+    // 14. Initialize Syscalls, libc-lite Ring 3 Apps, Shell/Tools, Personas, Tiling WM & GUI Milestone
+    gui::run_gui_desktop_milestone()?;
+
+    // 15. Zeroize all RAM-pinned cryptographic keys prior to clean shutdown/exit
     crypto::locked_keys::zeroize_all_keys_on_shutdown();
     serial_print("[KEYS] Shutdown zeroization scrub completed\n")?;
 
     serial_print("[K] 64-bit Rust kernel milestone reached successfully\n")?;
+    #[cfg(feature = "gui-hold")]
+    {
+        serial_print("[GUI] Interactive display hold active (close QEMU window to exit)\n")?;
+        loop {
+            // SAFETY: Halt CPU cleanly between interrupts while displaying interactive desktop GUI. Logged as UNSAFE-0003.
+            unsafe {
+                asm!("hlt", options(nomem, nostack, preserves_flags));
+            }
+        }
+    }
+    #[cfg(not(feature = "gui-hold"))]
     Ok(())
 }
 

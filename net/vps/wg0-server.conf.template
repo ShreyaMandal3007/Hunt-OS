@@ -1,0 +1,31 @@
+# ============================================================================
+# Hunt OS - Reference WireGuard Exit Node Configuration (/etc/wireguard/wg0.conf)
+# Deploy on a minimal Ubuntu/Debian cheap VPS (1 vCPU / 512MB RAM, UDP:51820).
+# Fill <VPS_PRIVATE_KEY> and <HUNT_OS_CLIENT_PUBLIC_KEY> generated via:
+#   wg genkey | tee privatekey | wg pubkey > publickey
+# ============================================================================
+
+[Interface]
+Address = 10.100.2.1/24, fdaa:0:0:2::1/64
+ListenPort = 51820
+PrivateKey = <VPS_PRIVATE_KEY>
+SaveConfig = false
+
+# Strict forwarding & NAT + anti-DNS/WebRTC-leak nftables hooks
+PostUp = sysctl -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+PostUp = nft add table inet hunt_wg_exit
+PostUp = nft add chain inet hunt_wg_exit forward { type filter hook forward priority 0 \; policy drop \; }
+PostUp = nft add rule inet hunt_wg_exit forward iifname "wg0" ct state established,related,new accept
+PostUp = nft add rule inet hunt_wg_exit forward oifname "wg0" ct state established,related accept
+PostUp = nft add table ip hunt_nat
+PostUp = nft add chain ip hunt_nat postrouting { type nat hook postrouting priority 100 \; }
+PostUp = nft add rule ip hunt_nat postrouting oifname "<WAN_IFACE>" ip saddr 10.100.2.0/24 masquerade
+
+PostDown = nft delete table inet hunt_wg_exit
+PostDown = nft delete table ip hunt_nat
+
+[Peer]
+# Hunt OS App 2 / WireGuard client peer
+PublicKey = <HUNT_OS_CLIENT_PUBLIC_KEY>
+PresharedKey = <HUNT_OS_PRESHARED_KEY>
+AllowedIPs = 10.100.2.20/32, fdaa:0:0:2::2/128

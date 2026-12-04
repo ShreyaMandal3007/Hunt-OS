@@ -10,7 +10,10 @@ default rel
 
 global isr_stub_table
 global isr_common_stub
+global syscall_entry_asm
+global hunt_enter_usermode_trampoline
 extern rust_interrupt_dispatcher
+extern rust_syscall_dispatcher
 
 section .text
 
@@ -143,6 +146,97 @@ isr_common_stub:
 
     ; Return from interrupt: CPU pops RIP, CS, RFLAGS, and (if CPL changed) RSP, SS
     iretq
+
+; ----------------------------------------------------------------------------
+; Native x86_64 SYSCALL Entry & Ring-3 Usermode Trampoline (Intel SDM Vol 2B)
+; Syscall ABI: RAX=id, RDI=arg0, RSI=arg1, RDX=arg2. Clobbers RCX, R11.
+; ----------------------------------------------------------------------------
+hunt_enter_usermode_trampoline:
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov [rel trampoline_return_rsp], rsp
+    lea rax, [rel syscall_kstack_top]
+    mov [rel syscall_kernel_rsp], rax
+
+    ; Clear user GPRs before entering CPL=3 (avoid leaking kernel pointers)
+    xor eax, eax
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor r8, r8
+    xor r9, r9
+    xor r10, r10
+    xor r11, r11
+    xor r12, r12
+    xor r13, r13
+    xor r14, r14
+    xor r15, r15
+
+    ; Push Ring 3 iretq frame (SS=0x1B, RSP=rsi, RFLAGS=0x002, CS=0x23, RIP=rdi)
+    push qword 0x1B
+    push rsi
+    push qword 0x002
+    push qword 0x23
+    push rdi
+    xor edi, edi
+    xor esi, esi
+    xor ebp, ebp
+    iretq
+
+syscall_entry_asm:
+    mov [rel syscall_user_rsp], rsp
+    mov rsp, [rel syscall_kernel_rsp]
+
+    ; SYS_EXIT (0x61): return cleanly from hunt_enter_usermode_trampoline
+    cmp rax, 0x61
+    je .do_user_exit
+
+    push rcx                        ; User RIP
+    push r11                        ; User RFLAGS
+    push qword [rel syscall_user_rsp]
+
+    ; Map syscall args (RAX, RDI, RSI, RDX) -> SysV args (RDI, RSI, RDX, RCX)
+    mov rcx, rdx
+    mov rdx, rsi
+    mov rsi, rdi
+    mov rdi, rax
+    cld
+    sub rsp, 8                      ; 16-byte stack alignment prior to call
+    call rust_syscall_dispatcher
+    add rsp, 8
+
+    pop qword [rel syscall_user_rsp]
+    pop r11
+    pop rcx
+    mov rsp, [rel syscall_user_rsp]
+    o64 sysret
+
+.do_user_exit:
+    mov [rel user_exit_code], edi
+    mov rsp, [rel trampoline_return_rsp]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    mov eax, [rel user_exit_code]
+    ret
+
+section .bss
+alignb 16
+trampoline_return_rsp: resq 1
+syscall_kernel_rsp:    resq 1
+syscall_user_rsp:      resq 1
+user_exit_code:        resd 1
+alignb 16
+syscall_kstack:        resb 16384
+syscall_kstack_top:
 
 ; ----------------------------------------------------------------------------
 ; Read-Only Dispatch Table (Function pointers for vectors 0..47, and 255)

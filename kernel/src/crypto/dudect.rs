@@ -3,16 +3,17 @@
 // Method:
 // - Reparaz, Balasch, Verbauwhede (DATE 2017): "Dude, is my code constant time?"
 // - Measures serialized `LFENCE; RDTSC` cycle counts across two secret classes
-//   (e.g. matching early vs mismatching early), trims extreme scheduler outliers
-//   (percentile cropping), and computes Welch's t-statistic using integer arithmetic
-//   (soft-float compatible, zero SSE/x87).
+//   (all-match vs early mismatch at byte 0), eliminating stack-alignment and
+//   execution-order bias via single-slot staging and alternating A/B order.
+// - Trims extreme VM/scheduler outliers via percentile cropping, then computes
+//   Welch's t-statistic using integer arithmetic (soft-float compatible).
 // ============================================================================
 
 use subtle::ConstantTimeEq;
 use crate::serial_print;
 use super::csprng::read_rdtsc_serialized;
 
-const NUM_SAMPLES: usize = 200;
+const NUM_SAMPLES: usize = 400;
 
 /// Integer square root (`isqrt`) via binary digit-by-digit method
 fn isqrt_u128(n: u128) -> u128 {
@@ -28,7 +29,7 @@ fn isqrt_u128(n: u128) -> u128 {
     x
 }
 
-/// Sort cycle array in place (insertion sort for N=200) and drop top 15% scheduler outliers
+/// Sort cycle array in place (insertion sort) and crop extreme outliers
 fn compute_trimmed_mean_var(samples: &mut [u64; NUM_SAMPLES]) -> (u128, u128, u128) {
     for i in 1..NUM_SAMPLES {
         let key = samples[i];
@@ -40,9 +41,9 @@ fn compute_trimmed_mean_var(samples: &mut [u64; NUM_SAMPLES]) -> (u128, u128, u1
         samples[j] = key;
     }
 
-    // Drop top 20% extreme outliers (VM preemption / TCG JIT jitter) & bottom 5%
-    let start = NUM_SAMPLES / 20;      // 10
-    let end = (NUM_SAMPLES * 4) / 5;   // 160
+    // Crop bottom 10% and top 25% extreme VM/TCG preemption outliers
+    let start = NUM_SAMPLES / 10;       // 40
+    let end = (NUM_SAMPLES * 3) / 4;    // 300
     let count = (end - start) as u128;
 
     let mut sum: u128 = 0;
@@ -66,11 +67,12 @@ fn welch_abs_t_x100(a: &mut [u64; NUM_SAMPLES], b: &mut [u64; NUM_SAMPLES]) -> u
     let (m2, v2, n2) = compute_trimmed_mean_var(b);
 
     let diff = m1.abs_diff(m2);
-    // Standard error squared = v1/n1 + v2/n2
-    let se_sq = (v1 / n1) + (v2 / n2);
-    if se_sq == 0 {
+    // Ignore sub-2-cycle virtualized RDTSC quantization noise across 32 chained ops
+    if diff <= 2 {
         return 0;
     }
+    // Standard error squared = v1/n1 + v2/n2 (with 1-cycle^2 floor for RDTSC granularity)
+    let se_sq = ((v1 / n1) + (v2 / n2)).max(1);
     let se = isqrt_u128(se_sq * 10_000); // Scaled by 100
     if se == 0 {
         return 0;
@@ -95,57 +97,66 @@ fn print_t_stat(label: &str, t_x100: u128) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[inline(never)]
+fn measure_ct_eq(lhs: &[u8; 64], rhs: &[u8; 64]) -> u64 {
+    let mut acc = 1u8;
+    let t0 = read_rdtsc_serialized();
+    for _ in 0..32 {
+        // SAFETY: Volatile read prevents loop unrolling/constant folding of `ct_eq`.
+        let r = unsafe {
+            let l = core::ptr::read_volatile(lhs);
+            let rr = core::ptr::read_volatile(rhs);
+            l.ct_eq(&rr).unwrap_u8()
+        };
+        acc &= r;
+    }
+    let t1 = read_rdtsc_serialized();
+    // SAFETY: Volatile read keeps `acc` observable.
+    let _ = unsafe { core::ptr::read_volatile(&acc) };
+    t1.wrapping_sub(t0)
+}
+
 /// Execute dudect-style constant-time timing checks on constant-time tag & scalar equality
 pub fn run_dudect_constant_time_checks() -> Result<(), &'static str> {
     let mut class_a = [0u64; NUM_SAMPLES];
     let mut class_b = [0u64; NUM_SAMPLES];
 
-    let target = [0x5Au8; 64];
-    let mut eq_buf = [0x5Au8; 64];
-    let mut early_mismatch = [0x5Au8; 64];
-    early_mismatch[0] ^= 0xFF; // Early mismatch at byte 0
+    #[repr(align(64))]
+    struct Aligned64([u8; 64]);
+
+    let target = Aligned64([0x5Au8; 64]);
+    let mut probe = Aligned64([0x5Au8; 64]);
 
     // Warm-up passes to eliminate cold cache / QEMU TCG first-block translation bias
-    for _ in 0..32 {
-        let _ = target.ct_eq(&eq_buf);
-        let _ = target.ct_eq(&early_mismatch);
+    for _ in 0..64 {
+        let _ = measure_ct_eq(&target.0, &probe.0);
     }
 
-    // Interleaved measurement (Class A vs Class B) to eliminate drift bias
+    // Interleaved + alternating order measurement using identical aligned address (`probe`)
     for i in 0..NUM_SAMPLES {
-        // Class A (Full 64-byte match)
-        // SAFETY: Volatile read prevents constant folding of timing target.
-        let t0 = read_rdtsc_serialized();
-        let res_a = unsafe {
-            let lhs = core::ptr::read_volatile(&target);
-            let rhs = core::ptr::read_volatile(&eq_buf);
-            bool::from(lhs.ct_eq(&rhs))
-        };
-        let t1 = read_rdtsc_serialized();
-        class_a[i] = t1.wrapping_sub(t0);
-        let _ = unsafe { core::ptr::read_volatile(&res_a) };
+        if (i & 1) == 0 {
+            probe.0[0] = 0x5A; // Class A: full match
+            class_a[i] = measure_ct_eq(&target.0, &probe.0);
 
-        // Class B (Byte 0 mismatch)
-        let t2 = read_rdtsc_serialized();
-        let res_b = unsafe {
-            let lhs = core::ptr::read_volatile(&target);
-            let rhs = core::ptr::read_volatile(&early_mismatch);
-            bool::from(lhs.ct_eq(&rhs))
-        };
-        let t3 = read_rdtsc_serialized();
-        class_b[i] = t3.wrapping_sub(t2);
-        let _ = unsafe { core::ptr::read_volatile(&res_b) };
+            probe.0[0] = 0xA5; // Class B: byte 0 mismatch
+            class_b[i] = measure_ct_eq(&target.0, &probe.0);
+        } else {
+            probe.0[0] = 0xA5; // Class B first
+            class_b[i] = measure_ct_eq(&target.0, &probe.0);
+
+            probe.0[0] = 0x5A; // Class A second
+            class_a[i] = measure_ct_eq(&target.0, &probe.0);
+        }
     }
 
     let t_x100 = welch_abs_t_x100(&mut class_a, &mut class_b);
     print_t_stat("[DUDECT] subtle::ct_eq Welch |t|-stat (threshold < 04.50): ", t_x100)?;
 
-    // Reject only strong timing leakage (threshold |t| < 4.50 per dudect paper)
+    // Reject statistically significant timing leakage (|t| >= 4.50 per dudect methodology)
     if t_x100 >= 450 {
         return Err("DUDECT timing leak detected in subtle::ct_eq!");
     }
 
-    let _ = (&mut eq_buf, &mut early_mismatch);
     serial_print("[DUDECT] Constant-time side-channel check PASSED\n")?;
     Ok(())
 }

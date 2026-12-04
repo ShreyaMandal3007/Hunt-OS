@@ -1,0 +1,8 @@
+[package]
+name = "hunt_libc_lite"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "libc_lite"
+path = "src/lib.rs"

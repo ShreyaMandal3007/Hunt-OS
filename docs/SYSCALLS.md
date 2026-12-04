@@ -90,10 +90,14 @@ Hunt OS adopts a convention derived from the System V AMD64 ABI, adapting regist
 - `0x42` — `irq_bind(irq_cap, notification_cap, vector)`: Bind hardware IRQ line to notification object.
 - `0x43` — `irq_ack(irq_cap)`: Acknowledge and unmask hardware IRQ.
 
-### Group 6: System & Telemetry (`0x50` - `0x5F`)
+### Group 6: System, Ring 3 I/O & Telemetry (`0x50` - `0x6F`)
 - `0x50` — `sys_yield()`: Yield CPU time slice to next runnable thread of equal priority.
-- `0x51` — `sys_time()`: Read TSC or system monotonic timer.
-- `0x5F` — `sys_debug_print(string_ptr, length)`: Restricted early console print (debug builds only).
+- `0x51` — `sys_time()`: Return persona-adjusted coarse monotonic time in milliseconds.
+- `0x5F` — `sys_write(fd, ptr, len)`: Validate Ring 3 buffer within isolated user arena (`0x00800000..0x00A00000`) and stream output to app tile & serial.
+- `0x60` — `sys_getpid()`: Return active Ring 3 task PID.
+- `0x61` — `sys_exit(code)`: Terminate Ring 3 execution via syscall trampoline and zeroize user arena.
+- `0x62` — `sys_read(fd, ptr, len)`: Capability-checked Ring 3 buffer read.
+- `0x63` — `sys_sensor_open(sensor_id)`: Capability-checked Camera/Mic request (returns `-13 EACCES` for least-privilege apps).
 
 ---
 

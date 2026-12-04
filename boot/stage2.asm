@@ -75,14 +75,37 @@ stage2_entry:
     jmp .hang
 
 ; ----------------------------------------------------------------------------
-; Load Kernel ELF (512 sectors = 256 KB) from disk starting at LBA 33
-; Loads in 8 chunks of 64 sectors (32 KB) to 0x10000..0x50000
+; Enable Unreal Mode (4 GB flat DS/ES limits in 16-bit Real Mode)
+; ----------------------------------------------------------------------------
+enable_unreal_mode:
+    cli
+    push ds
+    push es
+    lgdt [gdt64_ptr]
+    mov eax, cr0
+    or eax, 1
+    mov cr0, eax
+    jmp $+2
+    mov bx, 0x20                ; 4 GB flat 32-bit data descriptor
+    mov ds, bx
+    mov es, bx
+    and al, 0xFE                ; CR0.PE = 0
+    mov cr0, eax
+    pop es                      ; Restore ES=0 while retaining 4 GB hidden limit
+    pop ds                      ; Restore DS=0 while retaining 4 GB hidden limit
+    sti
+    ret
+
+; ----------------------------------------------------------------------------
+; Load Kernel ELF (2048 sectors = 1 MB) from disk starting at LBA 33
+; Uses 32 KB bounce buffer at 0x10000 and copies to 0x400000 via Unreal Mode
 ; ----------------------------------------------------------------------------
 load_kernel_from_disk:
-    mov cx, 10                  ; 10 chunks of 64 sectors = 640 sectors (320 KB: 0x10000..0x60000)
-    mov word [dap_kernel.segment], 0x1000  ; Start segment (phys 0x10000)
+    mov word [chunk_counter], 32           ; 32 chunks * 64 sectors = 2048 sectors (1 MB)
+    mov word [dap_kernel.segment], 0x1000  ; Bounce buffer segment (phys 0x10000)
     mov dword [dap_kernel.lba], 33         ; Start LBA 33
     mov dword [dap_kernel.lba + 4], 0
+    mov dword [kernel_dest_phys], 0x400000 ; Destination above 1 MB (phys 4 MB)
 
 .chunk_loop:
     mov ah, 0x42
@@ -91,12 +114,26 @@ load_kernel_from_disk:
     int 0x13
     jc .error
 
-    ; Advance segment by 64 sectors * 512 bytes / 16 = 0x0800
-    add word [dap_kernel.segment], 0x0800
-    ; Advance LBA by 64
-    add dword [dap_kernel.lba], 64
+    call enable_unreal_mode
+    push esi
+    push edi
+    push ecx
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov esi, 0x10000
+    mov edi, [kernel_dest_phys]
+    mov ecx, 8192               ; 8192 dwords = 32 KB
+    cld
+    a32 rep movsd
+    pop ecx
+    pop edi
+    pop esi
 
-    dec cx
+    add dword [kernel_dest_phys], 0x8000   ; Advance 32 KB in extended RAM
+    add dword [dap_kernel.lba], 64         ; Advance LBA by 64 sectors
+
+    dec word [chunk_counter]
     jnz .chunk_loop
 
     clc
@@ -104,6 +141,9 @@ load_kernel_from_disk:
 .error:
     stc
     ret
+
+chunk_counter:    dw 0
+kernel_dest_phys: dd 0x400000
 
 align 4
 dap_kernel:
@@ -304,7 +344,7 @@ long_mode_entry:
     mov fs, ax
     mov gs, ax
     mov ss, ax
-    mov rsp, 0x80000            ; 512 KB stack headroom (prevents stack trashing BootInfo at 0x5000)
+    mov rsp, 0x90000            ; 64 KB stack headroom above 0x80000 (below 0x9FC00 EBDA)
 
     mov rsi, msg_long_mode
     call print_serial_64
@@ -321,31 +361,31 @@ long_mode_entry:
     mov qword [0x5018], 0               ; framebuffer
     mov qword [0x5020], 0               ; acpi_rsdp
     mov qword [0x5028], 0x100000        ; kernel_phys
-    mov qword [0x5030], 327680          ; kernel_size (320 KB)
+    mov qword [0x5030], 1048576         ; kernel_size (1 MB)
 
     ; ------------------------------------------------------------------------
-    ; Parse ELF64 Binary loaded at physical 0x10000
+    ; Parse ELF64 Binary loaded at physical 0x400000
     ; ------------------------------------------------------------------------
     ; Verify ELF Magic: 0x7F, 'E', 'L', 'F'
-    cmp dword [0x10000], 0x464C457F
+    cmp dword [0x400000], 0x464C457F
     jne .elf_error
 
     ; Verify 64-bit ELF (EI_CLASS == 2)
-    cmp byte [0x10004], 2
+    cmp byte [0x400004], 2
     jne .elf_error
 
     ; R8 = e_entry (offset 0x18, 8 bytes)
-    mov r8, [0x10018]
+    mov r8, [0x400018]
 
-    ; RBX = pointer to program headers = 0x10000 + e_phoff (offset 0x20)
-    mov rbx, [0x10020]
-    add rbx, 0x10000
+    ; RBX = pointer to program headers = 0x400000 + e_phoff (offset 0x20)
+    mov rbx, [0x400020]
+    add rbx, 0x400000
 
     ; RCX = e_phnum (offset 0x38, 2 bytes)
-    movzx rcx, word [0x10038]
+    movzx rcx, word [0x400038]
 
     ; RDX = e_phentsize (offset 0x36, 2 bytes)
-    movzx rdx, word [0x10036]
+    movzx rdx, word [0x400036]
 
 .ph_loop:
     test rcx, rcx
@@ -355,9 +395,9 @@ long_mode_entry:
     cmp dword [rbx], 1
     jne .next_ph
 
-    ; RSI = source = 0x10000 + p_offset (offset 0x08)
+    ; RSI = source = 0x400000 + p_offset (offset 0x08)
     mov rsi, [rbx + 0x08]
-    add rsi, 0x10000
+    add rsi, 0x400000
 
     ; RDI = destination physical address = p_paddr (offset 0x18)
     mov rdi, [rbx + 0x18]
