@@ -14,6 +14,7 @@ ARTIFACTS=(
     "target/hello_app.elf"
     "target/hello_app.happ"
     "target/anomaly_service.happ"
+    "target/compositor_svc.happ"
     "target/hunt_kernel_stripped.elf"
     "target/disk.img"
     "target/hunt_base_no_tor.iso"

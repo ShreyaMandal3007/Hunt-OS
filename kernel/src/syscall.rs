@@ -11,6 +11,10 @@ use core::arch::asm;
 use core::ptr::{addr_of_mut, read_volatile, write_bytes, write_volatile};
 
 use crate::capability::{rights, CNode, Capability, CapabilityType};
+use crate::gui::display::{
+    DamageRect, BACK_SURFACE_PHYS, FRONT_SURFACE_PHYS, LOGICAL_H, LOGICAL_STRIDE, LOGICAL_W,
+    MAX_DAMAGE_RECTS, SURFACE_BYTES, TRUSTED_BAR_PX,
+};
 use crate::serial_print;
 
 pub const USER_ARENA_BASE: u64 = 0x0080_0000;
@@ -29,6 +33,85 @@ pub const SYS_GETPID: u64 = 0x60;
 pub const SYS_EXIT: u64 = 0x61;
 pub const SYS_READ: u64 = 0x62;
 pub const SYS_SENSOR_OPEN: u64 = 0x63;
+pub const SYS_FB_STATE: u64 = 0x65;
+pub const SYS_FB_PRESENT: u64 = 0x66;
+
+/// Snapshot transferred cleanly into Ring 3 compositor buffer via `SYS_FB_STATE`.
+/// Contains ONLY renderable UI state & logical 640x480x16 surface metadata (no kernel pointers).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GuiRenderSnapshot {
+    pub surface_base: u64,
+    pub fb_base: u64,
+    pub surface_stride: u32,
+    pub logical_w: u32,
+    pub logical_h: u32,
+    pub trusted_bar_px: u32,
+    pub mode: u32, // 0=normal render, 1=trusted_bar_attack_probe, 2=crash_probe(#UD), 4=known_pattern
+    pub accent_color: u32,
+    pub cursor_x: u32,
+    pub cursor_y: u32,
+    pub flags: u32, // bit0: wifi, bit1: bt, bit2: vpn, bit3: tor, bit4: sas_armed
+    pub persona_idx: u8,
+    pub persona_name: [u8; 16],
+    pub persona_name_len: u8,
+    pub active_cmd: [u8; 80],
+    pub active_cmd_len: u16,
+    pub terminal_len: u16,
+    pub terminal_text: [u8; 1536],
+    pub app_len: u16,
+    pub app_text: [u8; 512],
+    pub frame_hash_out: u64,
+    pub focused_pane: u8,
+    pub wm_layout_mode: u8,
+    pub persona_frame_fg: u8,
+    pub _wm_pad: u8,
+    pub supervisor_restarts: u32,
+}
+
+impl GuiRenderSnapshot {
+    pub const fn empty() -> Self {
+        Self {
+            surface_base: BACK_SURFACE_PHYS,
+            fb_base: 0,
+            surface_stride: LOGICAL_STRIDE as u32,
+            logical_w: LOGICAL_W as u32,
+            logical_h: LOGICAL_H as u32,
+            trusted_bar_px: TRUSTED_BAR_PX as u32,
+            mode: 0,
+            accent_color: 14, // SkyCyan palette index
+            cursor_x: 320,
+            cursor_y: 240,
+            flags: 0,
+            persona_idx: 0,
+            persona_name: [0; 16],
+            persona_name_len: 0,
+            active_cmd: [0; 80],
+            active_cmd_len: 0,
+            terminal_len: 0,
+            terminal_text: [0; 1536],
+            app_len: 0,
+            app_text: [0; 512],
+            frame_hash_out: 0,
+            focused_pane: 0,
+            wm_layout_mode: 0,
+            persona_frame_fg: 15,
+            _wm_pad: 0,
+            supervisor_restarts: 0,
+        }
+    }
+}
+
+#[repr(C, align(4096))]
+struct LogicalSurfacePageTable {
+    pt: [u64; 512],
+}
+
+static mut SURFACE_PT: LogicalSurfacePageTable = LogicalSurfacePageTable { pt: [0; 512] };
+static mut ACTIVE_GUI_SNAPSHOT: GuiRenderSnapshot = GuiRenderSnapshot::empty();
+static mut ACTIVE_DAMAGE_RECTS: [DamageRect; MAX_DAMAGE_RECTS] =
+    [DamageRect { x: 0, y: 0, w: 0, h: 0 }; MAX_DAMAGE_RECTS];
+static mut ACTIVE_DAMAGE_COUNT: usize = 0;
 
 pub const APP_STDOUT_CAP: usize = 2048;
 
@@ -121,6 +204,50 @@ fn set_user_arena_mapping(allow_user: bool) {
     }
 }
 
+/// Enforce Kernel Trusted Bar on the logical 640x480x16 surface via x86_64 4KB page tables.
+/// `PD1[5]` (`0x00A0_0000..0x00BF_FFFF`):
+///   - Pages `0..3` (`0x00A0_0000..0x00A0_2FFF`, logical rows `0..23`): `U=0` Supervisor-Only!
+///   - Pages `3..60` (`0x00A0_3000..0x00A3_BFFF`, logical rows `24..479`): `U=1` User-Writable!
+///   - Pages `60..512` (including Front Buffer `0x00A4_0000`): `U=0` Supervisor-Only!
+fn set_user_logical_surface_mapping(allow_user: bool) {
+    const PD1_5: *mut u64 = 0x4028 as *mut u64;
+    // SAFETY: Splitting PD1[5] cleanly so Trusted Bar rows 0..23 remain U=0 Supervisor-Only. Logged as UNSAFE-0018.
+    unsafe {
+        if allow_user {
+            let pt_ptr = addr_of_mut!(SURFACE_PT.pt) as *mut u64;
+            for i in 0..512usize {
+                let phys = BACK_SURFACE_PHYS + (i as u64) * 4096;
+                let flags = if (3..60).contains(&i) { 0x07u64 } else { 0x03u64 };
+                write_volatile(pt_ptr.add(i), phys | flags);
+            }
+            write_volatile(PD1_5, (pt_ptr as u64) | 0x07);
+        } else {
+            write_volatile(PD1_5, BACK_SURFACE_PHYS | 0x83);
+        }
+        asm!("mov rax, cr3; mov cr3, rax", out("rax") _, options(nostack));
+    }
+}
+
+/// Provide safe mutable access to `(back, front, damage_rects)` without exposing `unsafe` to display logic.
+pub fn with_display_surfaces<R>(
+    zero_buffers: bool,
+    f: impl FnOnce(&mut [u8], &mut [u8], &[DamageRect]) -> R,
+) -> R {
+    // SAFETY: BACK_SURFACE_PHYS (0x00A00000) & FRONT_SURFACE_PHYS (0x00A40000) lie inside
+    // Stage 2 identity-mapped PD1[5] (0..1GB), isolated from kernel (0x100000) and Ring 3 arena. Logged as UNSAFE-0018.
+    unsafe {
+        let back = core::slice::from_raw_parts_mut(BACK_SURFACE_PHYS as *mut u8, SURFACE_BYTES);
+        let front = core::slice::from_raw_parts_mut(FRONT_SURFACE_PHYS as *mut u8, SURFACE_BYTES);
+        if zero_buffers {
+            back.fill(0);
+            front.fill(0);
+        }
+        let cnt = ACTIVE_DAMAGE_COUNT.min(MAX_DAMAGE_RECTS);
+        let rects = core::slice::from_raw_parts(addr_of_mut!(ACTIVE_DAMAGE_RECTS) as *const DamageRect, cnt);
+        f(back, front, rects)
+    }
+}
+
 fn is_valid_user_slice(ptr: u64, len: u64) -> bool {
     if len == 0 || len > 4096 {
         return false;
@@ -193,6 +320,65 @@ pub extern "C" fn rust_syscall_dispatcher(id: u64, arg0: u64, arg1: u64, arg2: u
             SYS_READ => {
                 if !is_valid_user_slice(arg1, arg2) {
                     return -14;
+                }
+                0
+            }
+            SYS_FB_STATE => {
+                // Verify caller holds slot 0 PhysicalFrame capability (READ | WRITE)
+                let slot = arg0 as usize;
+                let has_fb_cap = match ctx.cnode.get(slot) {
+                    Ok(cap) => {
+                        cap.cap_type == CapabilityType::PhysicalFrame
+                            && (cap.rights & (rights::READ | rights::WRITE))
+                                == (rights::READ | rights::WRITE)
+                    }
+                    Err(_) => false,
+                };
+                if !has_fb_cap {
+                    return -1; // EPERM: Missing framebuffer capability
+                }
+                let sz = core::mem::size_of::<GuiRenderSnapshot>() as u64;
+                if arg2 != sz || !is_valid_user_slice(arg1, arg2) {
+                    return -14; // EFAULT
+                }
+                core::ptr::copy_nonoverlapping(
+                    addr_of_mut!(ACTIVE_GUI_SNAPSHOT) as *const GuiRenderSnapshot,
+                    arg1 as *mut GuiRenderSnapshot,
+                    1,
+                );
+                0
+            }
+            SYS_FB_PRESENT => {
+                let slot = arg0 as usize;
+                let has_fb_cap = match ctx.cnode.get(slot) {
+                    Ok(cap) => {
+                        cap.cap_type == CapabilityType::PhysicalFrame
+                            && (cap.rights & (rights::READ | rights::WRITE))
+                                == (rights::READ | rights::WRITE)
+                    }
+                    Err(_) => false,
+                };
+                if !has_fb_cap {
+                    return -1; // EPERM
+                }
+                let count = arg2 as usize;
+                if count == 0 || count > MAX_DAMAGE_RECTS {
+                    return -22; // EINVAL
+                }
+                let byte_len = (count as u64) * (core::mem::size_of::<DamageRect>() as u64);
+                if !is_valid_user_slice(arg1, byte_len) {
+                    return -14; // EFAULT
+                }
+                let slice = core::slice::from_raw_parts(arg1 as *const DamageRect, count);
+                for r in slice {
+                    if (r.y as usize) < TRUSTED_BAR_PX {
+                        return -1; // EPERM: Damage rect intrudes on Kernel Trusted Bar rows
+                    }
+                    let i = ACTIVE_DAMAGE_COUNT.min(MAX_DAMAGE_RECTS);
+                    if i < MAX_DAMAGE_RECTS {
+                        ACTIVE_DAMAGE_RECTS[i] = *r;
+                        ACTIVE_DAMAGE_COUNT = i + 1;
+                    }
                 }
                 0
             }
@@ -322,6 +508,99 @@ pub fn execute_ring3_elf(
         }
     }
     let _ = serial_print(",5\n"); // Append SYS_EXIT (5) which returned directly via trampoline
+
+    Ok(Ring3ExecutionReport {
+        exit_code,
+        sensor_denied_count,
+        stdout_snapshot: snap,
+        stdout_len: copy_len,
+    })
+}
+
+/// Execute the Ring 3 compositor service holding ONLY `CapabilityType::PhysicalFrame(READ | WRITE)`.
+/// Hardware 4KB page tables enforce `y < trusted_bar_h` remains Supervisor-Only (`U=0`).
+pub fn execute_ring3_compositor(
+    elf_bytes: &[u8],
+    pid: u64,
+    coarse_clock_ms: u64,
+    fb_cap: Capability,
+    snapshot: &GuiRenderSnapshot,
+) -> Result<Ring3ExecutionReport, &'static str> {
+    if fb_cap.cap_type != CapabilityType::PhysicalFrame {
+        return Err("Compositor must hold only PhysicalFrame capability");
+    }
+    if elf_bytes.len() < 64 || &elf_bytes[0..4] != b"\x7FELF" || elf_bytes[4] != 2 || elf_bytes[5] != 1 {
+        return Err("Invalid Ring 3 compositor ELF64 binary");
+    }
+
+    let e_entry = u64::from_le_bytes(elf_bytes[24..32].try_into().map_err(|_| "ELF header")?);
+    let e_phoff = u64::from_le_bytes(elf_bytes[32..40].try_into().map_err(|_| "ELF phoff")?) as usize;
+    let e_phentsize = u16::from_le_bytes(elf_bytes[54..56].try_into().map_err(|_| "ELF phentsize")?) as usize;
+    let e_phnum = u16::from_le_bytes(elf_bytes[56..58].try_into().map_err(|_| "ELF phnum")?) as usize;
+    if e_entry < USER_ARENA_BASE || e_entry >= USER_ARENA_END || e_phentsize < 56 {
+        return Err("Compositor entry outside user arena");
+    }
+
+    init_syscalls()?;
+
+    // SAFETY: Preparing isolated Ring 3 arena + GuiRenderSnapshot for compositor execution. Logged as UNSAFE-0018.
+    unsafe {
+        if (read_volatile(0x4000 as *const u64) & 0x04) != 0 {
+            return Err("SECURITY BREACH: Kernel PDE has U bit set!");
+        }
+        write_bytes(USER_ARENA_BASE as *mut u8, 0, (USER_ARENA_END - USER_ARENA_BASE) as usize);
+        for i in 0..e_phnum {
+            let ph_off = e_phoff.checked_add(i * e_phentsize).ok_or("phoff")?;
+            if ph_off + 56 > elf_bytes.len() {
+                return Err("Truncated compositor phdr");
+            }
+            let p_type = u32::from_le_bytes(elf_bytes[ph_off..ph_off + 4].try_into().map_err(|_| "p_type")?);
+            if p_type != 1 {
+                continue;
+            }
+            let p_offset = u64::from_le_bytes(elf_bytes[ph_off + 8..ph_off + 16].try_into().map_err(|_| "p_offset")?) as usize;
+            let p_vaddr = u64::from_le_bytes(elf_bytes[ph_off + 16..ph_off + 24].try_into().map_err(|_| "p_vaddr")?);
+            let p_filesz = u64::from_le_bytes(elf_bytes[ph_off + 32..ph_off + 40].try_into().map_err(|_| "p_filesz")?) as usize;
+            let p_memsz = u64::from_le_bytes(elf_bytes[ph_off + 40..ph_off + 48].try_into().map_err(|_| "p_memsz")?) as usize;
+            let seg_end = p_vaddr.checked_add(p_memsz as u64).ok_or("seg overflow")?;
+            if p_vaddr < USER_ARENA_BASE || seg_end > USER_STACK_TOP || p_offset + p_filesz > elf_bytes.len() {
+                return Err("Invalid compositor ELF segment bounds");
+            }
+            core::ptr::copy_nonoverlapping(
+                elf_bytes[p_offset..p_offset + p_filesz].as_ptr(),
+                p_vaddr as *mut u8,
+                p_filesz,
+            );
+        }
+
+        let ctx = &mut *addr_of_mut!(ACTIVE_USER);
+        ctx.pid = pid;
+        ctx.coarse_clock_ms = coarse_clock_ms;
+        ctx.cnode = CNode::new();
+        ctx.cnode.slots[0] = fb_cap; // Strictly ONLY the framebuffer capability
+        ctx.stdout_len = 0;
+        ctx.sensor_denied_count = 0;
+        ctx.trace_len = 0;
+        ACTIVE_DAMAGE_COUNT = 0;
+        write_volatile(addr_of_mut!(ACTIVE_GUI_SNAPSHOT), *snapshot);
+    }
+
+    set_user_arena_mapping(true);
+    set_user_logical_surface_mapping(true);
+    // SAFETY: Running compositor strictly in CPL=3; faults unwind cleanly to watchdog via IDT. Logged as UNSAFE-0018.
+    let exit_code = unsafe { hunt_enter_usermode_trampoline(e_entry, USER_STACK_TOP) };
+    set_user_logical_surface_mapping(false);
+    set_user_arena_mapping(false);
+
+    // SAFETY: Scrubbing Ring 3 compositor arena after run/crash before reading stdout snapshot. Logged as UNSAFE-0018.
+    let (copy_len, snap, sensor_denied_count) = unsafe {
+        write_bytes(USER_ARENA_BASE as *mut u8, 0, (USER_ARENA_END - USER_ARENA_BASE) as usize);
+        let ctx = &*addr_of_mut!(ACTIVE_USER);
+        let copy_len = ctx.stdout_len.min(512);
+        let mut s = [0u8; 512];
+        s[..copy_len].copy_from_slice(&ctx.stdout_buf[..copy_len]);
+        (copy_len, s, ctx.sensor_denied_count)
+    };
 
     Ok(Ring3ExecutionReport {
         exit_code,

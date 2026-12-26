@@ -1,0 +1,4 @@
+# Hunt OS Golden QEMU Screendump SHA-256 Hashes (1024x768 P6 PPM)
+# Logical 640x480x16 (80x60 8x8 const font + box-drawing + 16-color palette + scroll + cursor blink)
+GOLDEN_1_SHA256=102dc06ae49d96b49e1e2b1fe89736384d2ddf3282f3de0460adf8468d76f612
+GOLDEN_2_SHA256=379a83a78cb4bbae34e5b29860f88198792bafef4f7ac954590d79f063eee657

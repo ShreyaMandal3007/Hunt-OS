@@ -34,6 +34,7 @@ pub enum JobStatus {
 #[derive(Clone, Copy)]
 pub struct ShellJob {
     pub id: u8,
+    pub pid: u64,
     pub status: JobStatus,
     pub cmd: [u8; 48],
     pub cmd_len: usize,
@@ -43,13 +44,14 @@ impl ShellJob {
     const fn empty() -> Self {
         Self {
             id: 0,
+            pid: 0,
             status: JobStatus::Empty,
             cmd: [0u8; 48],
             cmd_len: 0,
         }
     }
 
-    fn cmd_str(&self) -> &str {
+    pub fn cmd_str(&self) -> &str {
         core::str::from_utf8(&self.cmd[..self.cmd_len]).unwrap_or("")
     }
 }
@@ -100,6 +102,16 @@ impl HuntShell {
             app_sha,
             transcript: TextOut::new(),
         }
+    }
+
+    pub fn jobs_slice(&self) -> &[ShellJob] {
+        &self.jobs
+    }
+
+    pub fn job_by_pid(&self, pid: u64) -> Option<&ShellJob> {
+        self.jobs
+            .iter()
+            .find(|j| j.status != JobStatus::Empty && j.pid == pid)
     }
 
     pub fn push_history(&mut self, line: &str) {
@@ -222,6 +234,7 @@ impl HuntShell {
             for slot in &mut self.jobs {
                 if slot.status == JobStatus::Empty {
                     slot.id = self.next_job_id;
+                    slot.pid = 100 + self.next_job_id as u64;
                     self.next_job_id = self.next_job_id.wrapping_add(1).max(1);
                     slot.status = JobStatus::Running;
                     let n = clean.len().min(48);

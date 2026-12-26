@@ -33,7 +33,7 @@ if [[ "${CODE}" -ne 33 ]]; then
 fi
 
 for marker in \
-    "[NO-STD-TESTS] All 6 in-kernel no_std unit suites PASSED" \
+    "[NO-STD-TESTS] All 10 in-kernel no_std unit suites PASSED" \
     "[STRESS-MEM] CNode 256-slot saturation + OOB recovery + cascade cleanup PASSED" \
     "[STRESS-SCHED] 250x IDT trap + persona context torture PASSED"; do
     if ! grep -qF "${marker}" "${LOG_FILE}"; then

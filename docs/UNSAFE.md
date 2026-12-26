@@ -37,3 +37,4 @@ This file logs and justifies every usage of `unsafe` in Hunt OS according to Rul
 | UNSAFE-0030 | `kernel/src/lib.rs` | `outb` / `inb` | Multiboot legacy stub COM1 UART I/O ports `0x3F8`/`0x3FD` | OSDev 16550 UART |
 | UNSAFE-0031 | `kernel/src/uefi_main.rs` | `outb` / `inb` | UEFI OVMF boot verification COM1 serial + QEMU `isa-debug-exit` port `0xF4` | UEFI 2.10; QEMU debug exit |
 | UNSAFE-0032 | `kernel/src/stress.rs` | `stress_scheduler_and_context_torture` `int3` | 250x intentional `#BP` trap stress torture verifying balanced IDT interrupt stack frame & `iretq` recovery | Intel SDM Vol. 2A `INT 3`; Vol. 3A §6.14 |
+| UNSAFE-0033 | `kernel/src/interrupts.rs` | `rust_interrupt_dispatcher` Ring 3 fault unwind | Calls `hunt_syscall_stack_top()` to safely return trapped CPL=3 fault frames back to kernel watchdog | Intel SDM Vol. 3A §6.14.2 |

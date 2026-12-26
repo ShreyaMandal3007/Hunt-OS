@@ -59,6 +59,30 @@ test-leak:
 test-gui:
 	make test-gui
 
+# Verify classic in-kernel GUI remains selectable via --features ui-classic
+test-gui-classic:
+	make test-gui-classic
+
+# Run 640x480x16 Display Layer verification (QEMU screendump pattern hash, #PF fault, text fallback)
+test-display:
+	make test-display
+
+# Run HuntDoc spec, no_std parser/renderer round-trip, malformed corpus, capability & fuzz smoke tests
+test-huntdoc:
+	make test-huntdoc
+
+# Run long cargo-fuzz HuntDoc campaign (default 3600s = 1 hour; override FUZZ_SECONDS=N)
+fuzz-huntdoc:
+	make fuzz-huntdoc
+
+# Verify 80x60 Tiling WM (single/double frames, persona colors, kbd/mouse focus) & 50x compositor kill recovery in QEMU
+test-wm:
+	make test-wm
+
+# Run side-by-side QEMU parity proof comparing HuntDoc UI vs Classic UI (ui-classic)
+test-parity:
+	make test-parity
+
 # Run Security Hardening Suite (Hash Audit Log, Dead-Man Switch, TPM, TTD, Anomaly ML, Miri/ASan/Unsafe Budget)
 test-hardening:
 	make test-hardening

@@ -3,6 +3,16 @@
 //! - 128-bit Capability Engine & CDT revocation
 //! - Syscall pointer bounds & ELF segment boundary parser
 //! - Ext2 (`0xEF53`), LFS checkpoint, Shamir GF(2^8), `.happ` header, STUN/DNS wire parsers
+//! - Exact shared `no_std` HuntDoc parser, scrolled renderer & capability macro gate
+
+#[path = "../../kernel/src/gui/font.rs"]
+pub mod font;
+#[path = "../../kernel/src/gui/text_cell.rs"]
+pub mod text_cell;
+#[path = "../../kernel/src/gui/huntdoc.rs"]
+pub mod huntdoc;
+#[path = "../../kernel/src/gui/wm.rs"]
+pub mod wm;
 
 pub mod rights {
     pub const READ: u8 = 0x01;
@@ -371,5 +381,249 @@ mod tests {
         assert_eq!(cn.mint(0, 1, rights::READ, 1), Err("SlotOccupied"));
         assert_eq!(cn.mint(0, MAX_SLOTS, rights::READ, 1), Err("InvalidSlot"));
         cn.revoke(0).unwrap();
+    }
+
+    #[test]
+    fn huntdoc_round_trip_parse_format_and_render() {
+        use crate::huntdoc::{HuntDocViewport, HuntDocument};
+        use crate::text_cell::TextCellSurface;
+
+        let canonical_samples = [
+            "Plain \\[escaped\\] text with \\\\ backslash\n",
+            "[link: docs/HUNTDOC_SPEC.md | HuntDoc Spec] [button: btn1 | Apply]\n",
+            "[toggle: tor | on | Tor Active] [toggle: mic | off | Mic Muted]\n",
+            "[sprite: shield | Safe] [sprite: onion] [run: why | Audit]\n",
+            "[color: cyan/slate | Styled [blink: Flashing [link: target | Nested Link]]]\n",
+            "[tree: open | Root | Child [tree: closed | Hidden | Deep [run: echo ok | Ok]]]\n",
+        ];
+
+        let mut surface_a = TextCellSurface::new();
+        let mut surface_b = TextCellSurface::new();
+        let mut buf = [0u8; 4096];
+
+        for sample in canonical_samples {
+            let doc1 = HuntDocument::parse(sample).expect("valid HuntDoc failed");
+            let formatted = doc1.format(&mut buf).expect("format failed");
+            assert_eq!(formatted, sample, "canonical round-trip text mismatch");
+            let doc2 = HuntDocument::parse(formatted).expect("reparse failed");
+            assert!(doc1.structural_eq(&doc2), "AST round-trip mismatch");
+
+            let vp = HuntDocViewport::new(0, 3, 60, 12, 0, true);
+            let st1 = doc1.render_to_cells(&mut surface_a, &vp);
+            let st2 = doc2.render_to_cells(&mut surface_b, &vp);
+            assert_eq!(st1.frame_hash, st2.frame_hash, "rendered cell hash mismatch");
+            assert_eq!(st1.link_count, st2.link_count);
+            assert_eq!(st1.macro_count, st2.macro_count);
+        }
+
+        // Shorthand canonicalization idempotence
+        let shorthand = "[link: target] [button: go] [toggle: k | 1] [run: help] [color: 14 | [blink: hi]]";
+        let d1 = HuntDocument::parse(shorthand).expect("shorthand parse failed");
+        let s1 = d1.format(&mut buf).expect("shorthand format failed").to_string();
+        let d2 = HuntDocument::parse(&s1).expect("canonical reparse failed");
+        assert!(d1.structural_eq(&d2));
+        let mut buf2 = [0u8; 4096];
+        assert_eq!(d2.format(&mut buf2).unwrap(), s1);
+    }
+
+    #[test]
+    fn huntdoc_hard_limits_enforced() {
+        use crate::huntdoc::{HuntDocError, HuntDocument, MAX_DOC_BYTES, MAX_LINKS, MAX_NESTING};
+
+        assert!(HuntDocument::parse_bytes(&vec![b'a'; MAX_DOC_BYTES]).is_ok());
+        assert_eq!(
+            HuntDocument::parse_bytes(&vec![b'a'; MAX_DOC_BYTES + 1]).err(),
+            Some(HuntDocError::TooLarge)
+        );
+
+        let depth8 = "[blink: [blink: [blink: [blink: [blink: [blink: [blink: [blink: ok]]]]]]]]";
+        let depth9 = "[blink: [blink: [blink: [blink: [blink: [blink: [blink: [blink: [blink: no]]]]]]]]]";
+        assert_eq!(MAX_NESTING, 8);
+        assert!(HuntDocument::parse(depth8).is_ok());
+        assert_eq!(HuntDocument::parse(depth9).err(), Some(HuntDocError::MaxNestingExceeded));
+
+        let links_ok: String = (0..MAX_LINKS).map(|_| "[link: a]").collect();
+        let links_over: String = (0..=MAX_LINKS).map(|_| "[link: a]").collect();
+        assert!(HuntDocument::parse(&links_ok).is_ok());
+        assert_eq!(
+            HuntDocument::parse(&links_over).err(),
+            Some(HuntDocError::MaxLinksExceeded)
+        );
+    }
+
+    #[test]
+    fn huntdoc_malformed_input_corpus_rejected_cleanly() {
+        use crate::huntdoc::HuntDocument;
+
+        let malformed_bytes: &[&[u8]] = &[
+            b"\xFF\xFE\xFD",
+            b"bad\x00nul",
+            b"esc\x1B[31m",
+            b"del\x7F",
+            b"[unclosed",
+            b"dangling]",
+            b"trailing\\",
+            b"bad\\qescape",
+            b"[]",
+            b"[unknown: x]",
+            b"[link]",
+            b"[link: ]",
+            b"[link: target | ]",
+            b"[link: a | b | extra]",
+            b"[button: ]",
+            b"[button: id | ]",
+            b"[toggle: k]",
+            b"[toggle: k | maybe | lbl]",
+            b"[toggle: | on | lbl]",
+            b"[toggle: k | on | ]",
+            b"[tree: maybe | title | body]",
+            b"[tree: open | | body]",
+            b"[tree: open | title]",
+            b"[sprite: nonexistent]",
+            b"[color: neon | x]",
+            b"[color: cyan/neon | x]",
+            b"[color: cyan]",
+            b"[blink: unclosed",
+            b"[run: ]",
+            b"[run: cmd | ]",
+            b"[run: a | b | c]",
+            b"[[nested]]",
+        ];
+
+        for (i, sample) in malformed_bytes.iter().enumerate() {
+            assert!(
+                HuntDocument::parse_bytes(sample).is_err(),
+                "malformed corpus sample #{} unexpectedly succeeded: {:?}",
+                i,
+                sample
+            );
+        }
+    }
+
+    #[test]
+    fn huntdoc_scroll_blink_and_owner_capabilities() {
+        use crate::huntdoc::{
+            authorize_macro_for_owner, cap_rights, HuntCapSummary, HuntDocViewport, HuntDocument,
+            MacroDenyReason,
+        };
+        use crate::text_cell::TextCellSurface;
+
+        let text = "L0\nL1\nL2\n[blink: L3]\n[tree: open | Sub | [link: dst | L5]\nL6]";
+        let mut doc = HuntDocument::parse(text).unwrap();
+        let mut surf = TextCellSurface::new();
+
+        let st_top = doc.render_to_cells(&mut surf, &HuntDocViewport::new(0, 3, 24, 3, 0, true));
+        let st_mid = doc.render_to_cells(&mut surf, &HuntDocViewport::new(0, 3, 24, 3, 2, true));
+        let st_blink_off = doc.render_to_cells(&mut surf, &HuntDocViewport::new(0, 3, 24, 3, 2, false));
+        let st_clamped = doc.render_to_cells(&mut surf, &HuntDocViewport::new(0, 0, 0, 2, usize::MAX, true));
+
+        assert!(st_top.total_lines >= 6);
+        assert!(st_top.max_scroll >= 3);
+        assert_ne!(st_top.frame_hash, st_mid.frame_hash);
+        assert_ne!(st_mid.frame_hash, st_blink_off.frame_hash);
+        assert_eq!(st_clamped.rendered_rows, 0);
+
+        // Collapse tree reduces rendered line count cleanly
+        let tree_idx = st_top
+            .widgets
+            .iter()
+            .take(st_top.widget_count)
+            .find(|w| matches!(w.kind, crate::huntdoc::InteractiveKind::Tree))
+            .unwrap()
+            .node_idx;
+        assert_eq!(doc.activate_widget(tree_idx), Ok(false));
+        let st_collapsed = doc.render_to_cells(&mut surf, &HuntDocViewport::new(0, 3, 24, 3, 0, true));
+        assert!(st_collapsed.total_lines < st_top.total_lines);
+
+        // Owner capability macro authorization
+        let no_caps = HuntCapSummary::default();
+        assert_eq!(
+            authorize_macro_for_owner(&no_caps, "echo hi"),
+            Err(MacroDenyReason::MissingEndpointExecute)
+        );
+        let limited = HuntCapSummary {
+            endpoint_rights: cap_rights::READ | cap_rights::EXECUTE,
+            file_rights: cap_rights::READ,
+            network_rights: 0,
+            ioport_rights: 0,
+            tcb_rights: 0,
+            active_slots: 2,
+        };
+        assert_eq!(authorize_macro_for_owner(&limited, "why"), Ok(()));
+        assert_eq!(authorize_macro_for_owner(&limited, "hex 0x1000"), Ok(()));
+        assert_eq!(
+            authorize_macro_for_owner(&limited, "tor on"),
+            Err(MacroDenyReason::MissingNetworkRight)
+        );
+        assert_eq!(
+            authorize_macro_for_owner(&limited, "camera on"),
+            Err(MacroDenyReason::MissingHardwareIoRight)
+        );
+        assert_eq!(
+            authorize_macro_for_owner(&limited, "echo hi; tor on"),
+            Err(MacroDenyReason::UnsupportedCommand)
+        );
+    }
+
+    #[test]
+    fn wm_grid_focus_persona_color_and_bounds() {
+        use crate::text_cell::{TextCellSurface, TEXT_BAR_ROWS};
+        use crate::wm::{
+            persona_palette_color, CellRect, FocusDir, GridWmState, PaneId, WmLayoutMode,
+        };
+
+        let mut wm = GridWmState::new();
+        assert_eq!(wm.focused, PaneId::Terminal);
+        assert!(GridWmState::validate_geometry(&wm.panes).is_ok());
+
+        // Keyboard focus cycle + directional focus + layout swap
+        assert_eq!(wm.focus_next(), PaneId::QuickSettings);
+        assert_eq!(wm.focus_next(), PaneId::AppTile);
+        assert_eq!(wm.focus_prev(), PaneId::QuickSettings);
+        assert_eq!(wm.focus_dir(FocusDir::Down), PaneId::AppTile);
+        assert_eq!(wm.focus_dir(FocusDir::Left), PaneId::Terminal);
+        assert_eq!(wm.toggle_layout().unwrap(), WmLayoutMode::MasterRight);
+        assert!(GridWmState::validate_geometry(&wm.panes).is_ok());
+
+        // Mouse focus ignores Trusted Bar rows 0..3 & F-key row 59, focuses tile under pointer
+        assert_eq!(wm.focus_at_logical_px(100, 8), None);
+        assert_eq!(wm.focus_at_logical_px(100, 474), None);
+        let qs_c = wm.panes[1].center_cell();
+        assert_eq!(
+            wm.focus_at_logical_px(qs_c.0 * 8, qs_c.1 * 8),
+            Some(PaneId::QuickSettings)
+        );
+
+        // Single/double box rendering + persona color mapping across 3 personas
+        assert_ne!(persona_palette_color(0), persona_palette_color(1));
+        assert_ne!(persona_palette_color(1), persona_palette_color(2));
+        let mut cells = TextCellSurface::new();
+        for (i, r) in wm.panes.iter().enumerate() {
+            cells.draw_box(
+                r.col as usize,
+                r.row as usize,
+                r.w as usize,
+                r.h as usize,
+                wm.focused as usize == i,
+                persona_palette_color(1),
+                1,
+            );
+        }
+        // Focused QuickSettings corner uses double-line & persona_palette_color(1) == 14
+        let qcorner = cells.cells[wm.panes[1].row as usize * 80 + wm.panes[1].col as usize];
+        assert_eq!(qcorner.fg(), persona_palette_color(1));
+        assert_eq!(qcorner.code, crate::font::box_idx::TL_DOUBLE);
+        // Unfocused Terminal corner uses single-line & same active persona color
+        let tcorner = cells.cells[wm.panes[0].row as usize * 80 + wm.panes[0].col as usize];
+        assert_eq!(tcorner.fg(), persona_palette_color(1));
+        assert_eq!(tcorner.code, crate::font::box_idx::TL_SINGLE);
+
+        // Overlapping / bar-invading CellRect must be rejected
+        let bad: [CellRect; 3] = [
+            CellRect { col: 0, row: (TEXT_BAR_ROWS - 1) as u8, w: 20, h: 10 },
+            wm.panes[1],
+            wm.panes[2],
+        ];
+        assert!(GridWmState::validate_geometry(&bad).is_err());
     }
 }

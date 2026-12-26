@@ -1,6 +1,7 @@
 target/
 host_audit/target/
 fuzz/target/
+userland/*/target/
 fuzz/corpus/
 fuzz/artifacts/
 .cargo-cache/

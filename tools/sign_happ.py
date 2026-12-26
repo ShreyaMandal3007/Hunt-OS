@@ -186,6 +186,7 @@ def main():
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--elf", help="Input stripped Ring 3 ELF binary")
     parser.add_argument("--anomaly-elf", default="", help="Optional Ring 3 anomaly detector ELF binary")
+    parser.add_argument("--compositor-elf", default="", help="Optional Ring 3 framebuffer compositor ELF binary")
     parser.add_argument("--out-dir", default="target")
     parser.add_argument(
         "--key",
@@ -252,6 +253,20 @@ def main():
             max_mem_pages=512,
         )
         write_happ(os.path.join(args.out_dir, "anomaly_service.happ"), anom_manifest, a_elf, signed=True, seed=seed)
+
+    if args.compositor_elf:
+        with open(args.compositor_elf, "rb") as cf:
+            c_elf = cf.read()
+        # Compositor holds strictly ONLY 1 PhysicalFrame capability (READ | WRITE)
+        comp_manifest = build_manifest(
+            "hunt_compositor_svc",
+            cap_entries=[(0x02, 0x03)],
+            allow_camera=0,
+            allow_mic=0,
+            net_policy=0,
+            max_mem_pages=512,
+        )
+        write_happ(os.path.join(args.out_dir, "compositor_svc.happ"), comp_manifest, c_elf, signed=True, seed=seed)
 
     print(f"Packaged .happ bundles cleanly into {args.out_dir}/")
 

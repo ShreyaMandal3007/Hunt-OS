@@ -119,7 +119,7 @@ fn serial_print_hex(bytes: &[u8]) -> Result<(), &'static str> {
 }
 
 /// Write text directly to the VGA text buffer at a given row and column.
-fn vga_write(row: usize, col: usize, text: &str, attr: u8) {
+pub fn vga_write(row: usize, col: usize, text: &str, attr: u8) {
     if row >= 25 {
         return;
     }

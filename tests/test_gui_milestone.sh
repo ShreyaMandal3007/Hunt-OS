@@ -47,10 +47,22 @@ for marker in \
     "[WM] Master-Stack Tiling WM verified" \
     "[TRUSTED-INPUT] Untrusted background toggle REJECTED cleanly" \
     "[TRUSTED-INPUT] Hardware SAS (Ctrl+Alt+Home) verified -> Kernel Trusted Path ACTIVE" \
+    "[GUI-MODE] Ring 3 compositor active (PhysicalFrame cap only, 0 heap alloc)" \
+    "[TRUSTED-BAR] Kernel owns rows 0..24 (640x480x16, U=0); Ring 3 write faulted (#PF vec=14) & rejected cleanly" \
+    "[DISPLAY] Logical 640x480x16 double-buffer, damage rects & 30 fps cap verified" \
+    "[WATCHDOG] Ring 3 compositor crashed -> triggering automatic restart" \
+    "[WATCHDOG] Compositor restarted cleanly & rendered healthy frame in CPL=3" \
+    "[WM-GRID] 80x60 Tiling WM (single/double frames, persona color, kbd/mouse focus) PASSED" \
+    "[SUPERVISOR-50X] Killed compositor 50/50 times (#UD/#PF/SIGKILL); recovered & restored 80x60 layout every time; kernel & Trusted Bar unaffected PASSED" \
+    "[HUNTDOC-UI] Terminal, QuickSettings(CNode-cap), PersonaSwitcher, why/kmem/hex/disasm/jobs & clickable CapCard/PID PASSED" \
+    "[PARITY-VECTOR] " \
+    "[COMP-RING3] Frame rendered in CPL=3 holding only PhysicalFrame cap (0 heap allocs)" \
+    "[CONSOLE-FALLBACK] Kernel VGA 80x25 + Serial text console active" \
     "[GUI-MILESTONE] Booted to GUI Compositor & Tiling WM (1024x768x32) PASSED" \
     "[GUI-MILESTONE] Hunt Terminal (\`hsh\`) rendered with ANSI tools & scripts PASSED" \
     "[GUI-MILESTONE] Quick-Settings Tor/VPN toggled cleanly via Trusted Input Path PASSED" \
-    "[GUI-MILESTONE] Signed Limited-Capability Ring 3 app executed & confined PASSED"; do
+    "[GUI-MILESTONE] Signed Limited-Capability Ring 3 app executed & confined PASSED" \
+    "[HUNTDOC] Spec, round-trip, scroll & CNode-confined [run: cmd] macros PASSED"; do
     if ! grep -qF "${marker}" "${LOG_FILE}"; then
         echo "FAIL: Missing GUI/Userland milestone marker: ${marker}"
         exit 1

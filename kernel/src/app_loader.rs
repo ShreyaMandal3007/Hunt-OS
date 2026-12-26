@@ -14,7 +14,9 @@ use sha2::{Digest, Sha256};
 
 use crate::capability::{rights, Capability, CapabilityType};
 use crate::serial_print;
-use crate::syscall::{execute_ring3_elf, Ring3ExecutionReport};
+use crate::syscall::{
+    execute_ring3_compositor, execute_ring3_elf, GuiRenderSnapshot, Ring3ExecutionReport,
+};
 
 pub const HAPP_MAGIC: [u8; 4] = *b"HAPP";
 pub const MAX_ALLOWED_PAGES: u32 = 512;
@@ -29,6 +31,7 @@ pub static HELLO_LIMITED_HAPP: &[u8] = include_bytes!("../../target/hello_app.ha
 pub static UNSIGNED_TEST_HAPP: &[u8] = include_bytes!("../../target/unsigned_app.happ");
 pub static OVERPRIV_TEST_HAPP: &[u8] = include_bytes!("../../target/overpriv_app.happ");
 pub static ANOMALY_SERVICE_HAPP: &[u8] = include_bytes!("../../target/anomaly_service.happ");
+pub static COMPOSITOR_SVC_HAPP: &[u8] = include_bytes!("../../target/compositor_svc.happ");
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum AppLoadError {
@@ -210,6 +213,119 @@ pub fn verify_and_inspect_happ<'a>(bundle: &'a [u8]) -> Result<VerifiedApp<'a>, 
         granted_caps,
         granted_cap_count: cap_count as usize,
     })
+}
+
+/// Verify compositor `.happ` bundle strictly holds ONLY a single `PhysicalFrame` capability (R|W).
+pub fn verify_and_inspect_compositor_happ<'a>(
+    bundle: &'a [u8],
+    fb_base: u64,
+) -> Result<(VerifiedApp<'a>, Capability), AppLoadError> {
+    if bundle.len() < 112 + 64 || &bundle[0..4] != &HAPP_MAGIC {
+        return Err(AppLoadError::BadHeader);
+    }
+    let version = u16::from_le_bytes([bundle[4], bundle[5]]);
+    let flags = u16::from_le_bytes([bundle[6], bundle[7]]);
+    let manifest_len = u32::from_le_bytes([bundle[8], bundle[9], bundle[10], bundle[11]]) as usize;
+    let payload_len = u32::from_le_bytes([bundle[12], bundle[13], bundle[14], bundle[15]]) as usize;
+    let total_expected = 112usize
+        .checked_add(manifest_len)
+        .and_then(|v| v.checked_add(payload_len))
+        .ok_or(AppLoadError::BadHeader)?;
+    if version != 1 || manifest_len != 64 || total_expected > bundle.len() {
+        return Err(AppLoadError::BadHeader);
+    }
+    if (flags & 0x01) == 0 {
+        return Err(AppLoadError::UnsignedApp);
+    }
+    let mut pubkey = [0u8; 32];
+    pubkey.copy_from_slice(&bundle[16..48]);
+    if pubkey != TRUSTED_APP_SIGNING_PUBKEY {
+        return Err(AppLoadError::UntrustedSigner);
+    }
+    let mut sig_bytes = [0u8; 64];
+    sig_bytes.copy_from_slice(&bundle[48..112]);
+    let signed_region = &bundle[112..112 + manifest_len + payload_len];
+    let vk = VerifyingKey::from_bytes(&pubkey).map_err(|_| AppLoadError::UntrustedSigner)?;
+    vk.verify_strict(signed_region, &Signature::from_bytes(&sig_bytes))
+        .map_err(|_| AppLoadError::InvalidSignature)?;
+
+    let m = &bundle[112..112 + 64];
+    let payload = &bundle[112 + 64..112 + 64 + payload_len];
+    let mut app_name = [0u8; 32];
+    app_name.copy_from_slice(&m[0..32]);
+    let app_name_len = app_name.iter().position(|&b| b == 0).unwrap_or(32);
+
+    let cap_count = m[32];
+    let allow_camera = m[33] != 0;
+    let allow_mic = m[34] != 0;
+    let net_policy = m[35];
+    let max_mem_pages = u32::from_le_bytes([m[36], m[37], m[38], m[39]]);
+    let cap_types = [m[40], m[41], m[42], m[43]];
+    let cap_rights = [
+        u16::from_le_bytes([m[44], m[45]]),
+        u16::from_le_bytes([m[46], m[47]]),
+        u16::from_le_bytes([m[48], m[49]]),
+        u16::from_le_bytes([m[50], m[51]]),
+    ];
+
+    if allow_camera || allow_mic || net_policy != 0 || max_mem_pages == 0 || max_mem_pages > MAX_ALLOWED_PAGES {
+        return Err(AppLoadError::OverPrivilegedManifest(
+            "Compositor manifest requested forbidden sensor/network/memory budget",
+        ));
+    }
+    if cap_count != 1
+        || cap_type_from_u8(cap_types[0]) != Some(CapabilityType::PhysicalFrame)
+        || cap_rights[0] != ((rights::READ | rights::WRITE) as u16)
+    {
+        return Err(AppLoadError::OverPrivilegedManifest(
+            "Compositor may hold strictly ONLY 1 PhysicalFrame(READ|WRITE) capability",
+        ));
+    }
+
+    let fb_cap = Capability::new(
+        CapabilityType::PhysicalFrame,
+        rights::READ | rights::WRITE,
+        fb_base,
+        0xFB00,
+    );
+    let mut granted_caps = [Capability::empty(); 4];
+    granted_caps[0] = fb_cap;
+
+    let mut hasher = Sha256::new();
+    hasher.update(payload);
+    let sha256: [u8; 32] = hasher.finalize().into();
+
+    Ok((
+        VerifiedApp {
+            manifest: ParsedManifest {
+                app_name,
+                app_name_len,
+                cap_count,
+                allow_camera,
+                allow_mic,
+                net_policy,
+                max_mem_pages,
+                cap_types,
+                cap_rights,
+            },
+            payload,
+            sha256,
+            signer_pubkey: pubkey,
+            granted_caps,
+            granted_cap_count: 1,
+        },
+        fb_cap,
+    ))
+}
+
+/// Execute the verified Ring 3 compositor holding only `fb_cap`.
+pub fn run_verified_ring3_compositor(
+    fb_cap: Capability,
+    payload: &[u8],
+    coarse_clock_ms: u64,
+    snapshot: &GuiRenderSnapshot,
+) -> Result<Ring3ExecutionReport, &'static str> {
+    execute_ring3_compositor(payload, 103, coarse_clock_ms, fb_cap, snapshot)
 }
 
 /// Verify loader refuses unsigned & over-privileged apps, then run verified Ring 3 `.happ` app.

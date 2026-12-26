@@ -12,6 +12,8 @@ global isr_stub_table
 global isr_common_stub
 global syscall_entry_asm
 global hunt_enter_usermode_trampoline
+global hunt_ring3_fault_resume
+global hunt_syscall_stack_top
 extern rust_interrupt_dispatcher
 extern rust_syscall_dispatcher
 
@@ -226,6 +228,24 @@ syscall_entry_asm:
     pop rbx
     pop rbp
     mov eax, [rel user_exit_code]
+    ret
+
+; Recover safely from any Ring 3 CPU fault (#DE, #UD, #GP, #PF) via IDT unwind.
+; Expects RAX = negative fault status code (e.g. -14 for #PF).
+hunt_ring3_fault_resume:
+    mov [rel user_exit_code], eax
+    mov rsp, [rel trampoline_return_rsp]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    mov eax, [rel user_exit_code]
+    ret
+
+hunt_syscall_stack_top:
+    lea rax, [rel syscall_kstack_top]
     ret
 
 section .bss

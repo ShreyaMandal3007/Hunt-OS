@@ -6,7 +6,7 @@
 // ============================================================================
 
 use core::arch::asm;
-use core::ptr::write_volatile;
+use core::ptr::{read_volatile, write_volatile};
 use crate::drivers::pci;
 use crate::serial_print;
 
@@ -85,6 +85,16 @@ impl Framebuffer {
         Ok(Self::new(0, width, height, width * 4, 32))
     }
 
+    /// Restore standard 80x25 VGA text mode by disabling Bochs VBE DISPI LFB if active.
+    pub fn disable_vbe_to_text_mode(&self) {
+        if self.base != 0 {
+            // SAFETY: Disabling VBE DISPI extension via verified ports 0x01CE/0x01CF to restore VGA text console. Logged as UNSAFE-0020.
+            unsafe {
+                vbe_write(VBE_DISPI_INDEX_ENABLE, 0x0000);
+            }
+        }
+    }
+
     /// Draw a single pixel in 32-bit RGBA linear framebuffer
     pub fn put_pixel(&self, x: usize, y: usize, color: u32) {
         if self.base == 0 || (self.base & 3) != 0 || x >= self.width || y >= self.height {
@@ -95,6 +105,24 @@ impl Framebuffer {
         unsafe {
             write_volatile((self.base as *mut u32).add(offset), color);
         }
+    }
+
+    /// Compute FNV-1a checksum over framebuffer rows `[y_start..y_end)` to verify Trusted Bar integrity.
+    pub fn checksum_rows(&self, y_start: usize, y_end: usize) -> u64 {
+        if self.base == 0 || (self.base & 3) != 0 {
+            return 0;
+        }
+        let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+        let step = (self.pitch / 4).max(self.width);
+        for row in y_start..y_end.min(self.height) {
+            for col in (0..self.width).step_by(8) {
+                // SAFETY: Reading aligned mapped LFB bounds already verified at init. Logged as UNSAFE-0010.
+                let px = unsafe { read_volatile((self.base as *const u32).add(row * step + col)) };
+                h ^= px as u64;
+                h = h.wrapping_mul(0x0100_0000_01B3);
+            }
+        }
+        h
     }
 
     /// Draw a filled rectangle

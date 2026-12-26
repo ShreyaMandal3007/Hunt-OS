@@ -25,3 +25,8 @@ doc = false
 name = "fuzz_net_leak_filter"
 path = "fuzz_targets/fuzz_net_leak_filter.rs"
 doc = false
+
+[[bin]]
+name = "fuzz_huntdoc"
+path = "fuzz_targets/fuzz_huntdoc.rs"
+doc = false

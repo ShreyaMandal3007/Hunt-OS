@@ -20,6 +20,8 @@ path = "kernel/src/uefi_main.rs"
 default = []
 limine = ["dep:limine"]
 gui-hold = []
+ui-classic = []
+display-pattern = []
 
 [dependencies]
 sha2 = { version = "0.10.8", default-features = false, features = ["force-soft"] }

@@ -9,6 +9,13 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::apic;
 use crate::serial_print;
 
+extern "C" {
+    fn hunt_ring3_fault_resume();
+    fn hunt_syscall_stack_top() -> u64;
+}
+
+pub static LAST_RING3_FAULT_VEC: AtomicU64 = AtomicU64::new(0);
+
 /// Exact layout of the stack frame passed by isr_common_stub in boot/interrupts.asm
 #[repr(C)]
 pub struct InterruptFrame {
@@ -98,6 +105,20 @@ pub extern "C" fn rust_interrupt_dispatcher(frame: &mut InterruptFrame) {
 
         // Unhandled Exception or Interrupt
         v => {
+            if (frame.cs & 3) == 3 {
+                LAST_RING3_FAULT_VEC.store(v, Ordering::SeqCst);
+                let _ = serial_print("[FAULT-ISOLATION] Ring 3 fault vec=");
+                print_dec(v);
+                let _ = serial_print(" trapped & unwound safely\n");
+                // SAFETY: Unwinding trapped CPL=3 execution cleanly back to kernel watchdog trampoline. Logged as UNSAFE-0033.
+                frame.rax = (-(v as i32) as i64) as u64;
+                frame.rip = hunt_ring3_fault_resume as *const () as u64;
+                frame.cs = 0x08;
+                frame.ss = 0x10;
+                frame.rflags = 0x002;
+                frame.rsp = unsafe { hunt_syscall_stack_top() };
+                return;
+            }
             let _ = serial_print("[UNHANDLED] Interrupt vector ");
             print_dec(v);
             let _ = serial_print(" caught! Halting.\n");

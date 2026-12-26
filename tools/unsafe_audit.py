@@ -63,6 +63,13 @@ def main() -> int:
             print("FAIL: Userland anomaly service must contain zero unsafe!", file=sys.stderr)
             return 1
 
+    # Verify Ring 3 compositor performs ZERO heap allocations inside render loop
+    comp_src = (ROOT / "userland/compositor_svc/src/main.rs").read_text(encoding="utf-8")
+    if "malloc(" in comp_src or "extern crate alloc" in comp_src:
+        print("FAIL: Ring 3 compositor must not allocate on heap inside render loop!", file=sys.stderr)
+        return 1
+    print("[UNSAFE-AUDIT] userland/compositor_svc zero-heap render loop check passed.")
+
     print("==> [UNSAFE AUDIT PASSED] Within kernel unsafe budget & 100% documented in docs/UNSAFE.md!")
     return 0
 
