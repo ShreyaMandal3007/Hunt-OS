@@ -190,6 +190,105 @@ pub fn run_no_std_unit_tests() -> Result<(), &'static str> {
         return Err("no_std test failed: revoked VPN capability allowed toggle");
     }
 
-    serial_print("[NO-STD-TESTS] All 10 in-kernel no_std unit suites PASSED\n")?;
+    // 11. 4-byte wheel parser, HuntDoc hit-testing, key repeat, and direct focused-app key routing
+    let w_pkt = crate::drivers::ps2::parse_mouse_packet_intellimouse(&[0x08, 0, 0, 0xFE])
+        .map_err(|_| "no_std test failed: IntelliMouse 4-byte packet")?;
+    if w_pkt.wheel != -2 {
+        return Err("no_std test failed: wheel signed nibble mismatch");
+    }
+    let hd_hit = HuntDocument::parse("[link: cap:0 | Lnk]\n").map_err(|_| "no_std test failed: hit doc")?;
+    let hit_vp = HuntDocViewport::new(3, 6, 30, 5, 0, true);
+    let hit_st = hd_hit.render_to_cells(&mut cells, &hit_vp);
+    if hit_st.hit_test_logical_px(3 * 8 + 10, 6 * 8 + 2, &hit_vp).is_none() {
+        return Err("no_std test failed: HuntDoc click-target hit test failed");
+    }
+    let mut tis = crate::gui::trusted_input::TrustedInputState::new();
+    let _ = tis.process_ps2_scancode_wm(0x1E, &mut gwm)?;
+    for _ in 0..14 {
+        let _ = tis.tick_key_repeat();
+    }
+    if tis.tick_key_repeat() != Some('a') {
+        return Err("no_std test failed: KeyRepeatState did not fire");
+    }
+    crate::syscall::set_focused_input_pid(101);
+    crate::syscall::deliver_hardware_key_to_focused(b'K')?;
+    if crate::syscall::trusted_key_queue_remaining() != 1 {
+        return Err("no_std test failed: focused key queue count mismatch");
+    }
+    crate::syscall::set_focused_input_pid(0);
+
+    // 12. Trusted Bar 4x4 grid, Per-Process CapCard, BootStage & F5 HuntScript manifest mismatch check
+    let mut tb_buf = [0u8; crate::gui::display::LOGICAL_STRIDE * crate::gui::display::TRUSTED_BAR_PX];
+    crate::gui::display::draw_trusted_bar_logical(&mut tb_buf, "Anon-Tor", true, false, true, false, false, true, 2);
+    let tb_grid = crate::gui::display::get_boot_fingerprint_grid();
+    if tb_grid[0] == 0 {
+        return Err("no_std test failed: boot fingerprint grid empty");
+    }
+    let mut pcard = HuntDocTextBuf::new();
+    crate::gui::huntdoc_views::build_process_capability_card("hello_limited_app", 101, true, &pm, &[0xBB; 32], &qs_caps.cnode, &mut pcard);
+    HuntDocument::parse(pcard.as_str()).map_err(|_| "no_std test failed: Process CapCard parse")?;
+    if !pcard.as_str().contains("Ed25519 VERIFIED (.happ v1)") {
+        return Err("no_std test failed: Process CapCard missing signature status");
+    }
+    if crate::gui::boot_screen::BootStageStatus::Done.tag() != "[ OK ]" {
+        return Err("no_std test failed: BootStageStatus tag invalid");
+    }
+    let hs_owner = crate::gui::huntscript::script_caps::SHELL | crate::gui::huntscript::script_caps::INSPECT;
+    if crate::gui::huntscript::validate_huntscript("#!huntcap: shell, net.tor\ntor\n", hs_owner).is_ok()
+        || crate::gui::huntscript::validate_huntscript("#!huntcap: shell, inspect\nwhy\n", hs_owner).is_err()
+    {
+        return Err("no_std test failed: HuntScript manifest mismatch policy");
+    }
+
+    // 13. F1 5-page HuntDoc Manual, 16x16 4-bit original sprites & 1000x persona state switch
+    for page in crate::gui::huntdoc_views::ManualPage::ALL {
+        crate::gui::huntdoc_views::build_manual_huntdoc(page, &mut view_buf);
+        let parsed = HuntDocument::parse(view_buf.as_str())
+            .map_err(|_| "no_std test failed: F1 manual page parse")?;
+        let st = parsed.render_to_cells(&mut cells, &hit_vp);
+        if st.link_count == 0 {
+            return Err("no_std test failed: F1 manual page missing links");
+        }
+    }
+    if handle_huntdoc_click(
+        "manual:security",
+        true,
+        &qs_caps,
+        &qs_caps.cnode,
+        &mut pm,
+        &mut sh,
+        &[0xBB; 32],
+        &mut view_buf,
+    )? != crate::gui::huntdoc_views::HuntDocClickResult::OpenedManualPage(
+        crate::gui::huntdoc_views::ManualPage::SecurityAssumptions,
+    ) {
+        return Err("no_std test failed: manual:security routing");
+    }
+    let mut sprite_nz = 0usize;
+    for sp in crate::gui::sprites::HUNT_SPRITE_SET {
+        crate::gui::sprites::draw_sprite_16x16_4bpp(
+            |_x, _y, c| {
+                if c != 0 {
+                    sprite_nz += 1;
+                }
+            },
+            sp,
+            0,
+            0,
+        );
+    }
+    if sprite_nz < 320 {
+        return Err("no_std test failed: 16x16 4-bit sprites sparse");
+    }
+    for i in 0..1000usize {
+        let tgt = match i % 3 {
+            0 => PersonaId::AnonTor,
+            1 => PersonaId::WorkWireGuard,
+            _ => PersonaId::ResearchEphemeral,
+        };
+        pm.switch_to_quiet(tgt);
+    }
+
+    serial_print("[NO-STD-TESTS] All 13 in-kernel no_std unit suites PASSED\n")?;
     Ok(())
 }

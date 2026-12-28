@@ -11,6 +11,10 @@ pub mod font;
 pub mod text_cell;
 #[path = "../../kernel/src/gui/huntdoc.rs"]
 pub mod huntdoc;
+#[path = "../../kernel/src/gui/huntscript.rs"]
+pub mod huntscript;
+#[path = "../../kernel/src/gui/sprites.rs"]
+pub mod sprites;
 #[path = "../../kernel/src/gui/wm.rs"]
 pub mod wm;
 
@@ -625,5 +629,87 @@ mod tests {
             wm.panes[2],
         ];
         assert!(GridWmState::validate_geometry(&bad).is_err());
+    }
+
+    #[test]
+    fn huntdoc_click_hit_testing_bounds() {
+        use crate::huntdoc::{HuntDocViewport, HuntDocument, InteractiveKind};
+        use crate::text_cell::TextCellSurface;
+
+        let doc = HuntDocument::parse("Row0\n[link: cap:2 | Slot2] [button: ok | OK]\n").unwrap();
+        let mut surf = TextCellSurface::new();
+        let vp0 = HuntDocViewport::new(3, 6, 40, 5, 0, true);
+        let st0 = doc.render_to_cells(&mut surf, &vp0);
+
+        // Link sits on doc_line=1 -> viewport row 7 (`ly = 7*8+2 = 58`)
+        let w = st0
+            .hit_test_logical_px(3 * 8 + 16, 7 * 8 + 2, &vp0)
+            .expect("expected [link] hit");
+        assert_eq!(w.kind, InteractiveKind::Link);
+        // Missed coordinate outside widget returns None safely
+        assert!(st0.hit_test_logical_px(0, 0, &vp0).is_none());
+
+        // Scrolled down by 1 shifts doc_line=1 up to viewport row 6 (`ly = 6*8+2 = 50`)
+        let vp1 = HuntDocViewport::new(3, 6, 40, 5, 1, true);
+        let st1 = doc.render_to_cells(&mut surf, &vp1);
+        let w_sc = st1
+            .hit_test_logical_px(3 * 8 + 16, 6 * 8 + 2, &vp1)
+            .expect("expected scrolled [link] hit");
+        assert_eq!(w_sc.kind, InteractiveKind::Link);
+    }
+
+    #[test]
+    fn huntscript_manifest_and_mismatch_refusal() {
+        use crate::huntscript::{script_caps, validate_huntscript, HuntScriptError};
+
+        let owner = script_caps::SHELL | script_caps::INSPECT | script_caps::FILE_READ;
+        let ok = "#!huntcap: shell, inspect, file.read\nwhy hello_limited_app\nfor i in 1 2; do echo $i; done\n";
+        let plan = validate_huntscript(ok, owner).expect("valid HuntScript rejected");
+        assert_eq!(plan.executable_lines, 2);
+
+        // Missing manifest header -> refused
+        assert_eq!(
+            validate_huntscript("echo no-manifest\n", owner),
+            Err(HuntScriptError::MissingManifest)
+        );
+        // Script executes `tor` without declaring `net.tor` -> refused
+        assert_eq!(
+            validate_huntscript("#!huntcap: shell\ntor\n", owner | script_caps::NET_TOR),
+            Err(HuntScriptError::UndeclaredCommandCapability)
+        );
+        // Script declares `sensor.cam` not held by owner -> refused
+        assert_eq!(
+            validate_huntscript("#!huntcap: shell, sensor.cam\ncamera\n", owner),
+            Err(HuntScriptError::ManifestExceedsOwnerCaps)
+        );
+    }
+
+    #[test]
+    fn sprites_4bit_16x16_packing_and_rendering() {
+        use crate::sprites::{
+            draw_sprite_16x16_4bpp, sprite_pixel_4bit, HUNT_SPRITE_SET, SPRITE_SHIELD_16X16,
+        };
+
+        assert_eq!(HUNT_SPRITE_SET.len(), 8);
+        assert_eq!(sprite_pixel_4bit(&SPRITE_SHIELD_16X16, 0, 0), 0);
+        assert_ne!(sprite_pixel_4bit(&SPRITE_SHIELD_16X16, 8, 7), 0);
+
+        for sp in HUNT_SPRITE_SET {
+            let mut non_zero = 0usize;
+            let mut max_c = 0u8;
+            draw_sprite_16x16_4bpp(
+                |x, y, c| {
+                    assert!(x < 64 && y < 64);
+                    assert_ne!(c, 0, "transparent 0 pixel must not be emitted");
+                    max_c = max_c.max(c);
+                    non_zero += 1;
+                },
+                sp,
+                10,
+                25,
+            );
+            assert!(non_zero >= 32, "expected non-trivial 16x16 sprite geometry");
+            assert!(max_c <= 15, "4-bit palette index out of range");
+        }
     }
 }

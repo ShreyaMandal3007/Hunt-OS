@@ -15,6 +15,7 @@ pub const SYS_GETPID: u64 = 0x60;
 pub const SYS_EXIT: u64 = 0x61;
 pub const SYS_READ: u64 = 0x62;
 pub const SYS_SENSOR_OPEN: u64 = 0x63;
+pub const SYS_READ_KEY: u64 = 0x67;
 
 pub const FD_STDOUT: u64 = 1;
 pub const FD_STDERR: u64 = 2;
@@ -99,6 +100,16 @@ pub extern "C" fn cap_identify(slot: u64) -> isize {
 #[no_mangle]
 pub extern "C" fn hunt_request_sensor(sensor_id: u64) -> isize {
     unsafe { syscall1(SYS_SENSOR_OPEN, sensor_id) }
+}
+
+/// Read kernel-delivered keystrokes directly when caller PID holds keyboard focus.
+/// Kernel rejects unfocused callers (`-13 EACCES`) and overlays (`-1 EPERM`).
+#[no_mangle]
+pub extern "C" fn hunt_read_key(buf: *mut u8, count: usize) -> isize {
+    if buf.is_null() || count == 0 {
+        return -22;
+    }
+    unsafe { syscall3(SYS_READ_KEY, buf as u64, count as u64, 0) }
 }
 
 #[no_mangle]

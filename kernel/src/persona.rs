@@ -185,15 +185,21 @@ impl PersonaManager {
         if prev.ephemeral_wipe_on_exit && target != prev.id {
             serial_print("[PERSONA] Research ephemeral session exited -> crypto-wipe triggered\n")?;
         }
+        self.switch_to_quiet(target);
+        let p = self.profiles[target as usize];
+        serial_print("[PERSONA] Switched -> ")?;
+        serial_print(p.name)?;
+        serial_print(" (Route, ClockOffset, VFS Root, Settings updated)\n")?;
+        Ok(())
+    }
+
+    /// Quietly switch persona state for high-frequency switch benchmarks and interactive loops.
+    pub fn switch_to_quiet(&mut self, target: PersonaId) {
         self.active = target;
         let p = self.profiles[target as usize];
         self.killswitch.set_tor_state(p.settings.tor_on);
         self.killswitch.set_wireguard_state(p.settings.vpn_on);
         self.arti.toggle(p.settings.tor_on);
-        serial_print("[PERSONA] Switched -> ")?;
-        serial_print(p.name)?;
-        serial_print(" (Route, ClockOffset, VFS Root, Settings updated)\n")?;
-        Ok(())
     }
 
     pub fn toggle_tor(&mut self) {

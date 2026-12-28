@@ -9,6 +9,7 @@
 
 use core::arch::asm;
 use core::ptr::{addr_of_mut, read_volatile, write_bytes, write_volatile};
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use crate::capability::{rights, CNode, Capability, CapabilityType};
 use crate::gui::display::{
@@ -35,6 +36,73 @@ pub const SYS_READ: u64 = 0x62;
 pub const SYS_SENSOR_OPEN: u64 = 0x63;
 pub const SYS_FB_STATE: u64 = 0x65;
 pub const SYS_FB_PRESENT: u64 = 0x66;
+pub const SYS_READ_KEY: u64 = 0x67;
+
+const ZERO_U8: AtomicU8 = AtomicU8::new(0);
+static FOCUSED_KEY_PID: AtomicU64 = AtomicU64::new(0);
+static FOCUSED_APP_CAP_COUNT: AtomicU8 = AtomicU8::new(0);
+static KEY_QUEUE_OWNER: AtomicU64 = AtomicU64::new(0);
+static KEY_QUEUE_LEN: AtomicU8 = AtomicU8::new(0);
+static OVERLAY_ACTIVE: AtomicU8 = AtomicU8::new(0);
+static KEY_QUEUE: [AtomicU8; 32] = [ZERO_U8; 32];
+
+/// Kernel Trusted Input API: assign keyboard focus target PID and clear prior app keystrokes.
+pub fn set_focused_input_pid(pid: u64) {
+    clear_focused_keystrokes();
+    FOCUSED_KEY_PID.store(pid, Ordering::Release);
+    KEY_QUEUE_OWNER.store(pid, Ordering::Release);
+}
+
+pub fn set_focused_app_cap_count(count: usize) {
+    FOCUSED_APP_CAP_COUNT.store(count.min(255) as u8, Ordering::Release);
+}
+
+pub fn focused_app_cap_count() -> usize {
+    FOCUSED_APP_CAP_COUNT.load(Ordering::Acquire) as usize
+}
+
+pub fn focused_input_pid() -> u64 {
+    FOCUSED_KEY_PID.load(Ordering::Acquire)
+}
+
+/// Overlay toggle marker: overlays NEVER gain keystroke access even when visible.
+pub fn set_overlay_present(active: bool) {
+    OVERLAY_ACTIVE.store(if active { 1 } else { 0 }, Ordering::Release);
+}
+
+pub fn is_overlay_present() -> bool {
+    OVERLAY_ACTIVE.load(Ordering::Acquire) != 0
+}
+
+pub fn clear_focused_keystrokes() {
+    KEY_QUEUE_LEN.store(0, Ordering::Release);
+    for slot in &KEY_QUEUE {
+        slot.store(0, Ordering::Release);
+    }
+}
+
+/// Push a hardware keystroke from the kernel directly to the focused app's queue.
+pub fn deliver_hardware_key_to_focused(ch: u8) -> Result<u64, &'static str> {
+    let target = FOCUSED_KEY_PID.load(Ordering::Acquire);
+    if target == 0 || target == 103 {
+        return Err("No focusable app owns kernel keyboard input");
+    }
+    if KEY_QUEUE_OWNER.load(Ordering::Acquire) != target {
+        clear_focused_keystrokes();
+        KEY_QUEUE_OWNER.store(target, Ordering::Release);
+    }
+    let len = KEY_QUEUE_LEN.load(Ordering::Acquire) as usize;
+    if len >= KEY_QUEUE.len() {
+        return Err("Focused keystroke queue full");
+    }
+    KEY_QUEUE[len].store(ch, Ordering::Release);
+    KEY_QUEUE_LEN.store((len + 1) as u8, Ordering::Release);
+    Ok(target)
+}
+
+pub fn trusted_key_queue_remaining() -> usize {
+    KEY_QUEUE_LEN.load(Ordering::Acquire) as usize
+}
 
 /// Snapshot transferred cleanly into Ring 3 compositor buffer via `SYS_FB_STATE`.
 /// Contains ONLY renderable UI state & logical 640x480x16 surface metadata (no kernel pointers).
@@ -127,6 +195,7 @@ struct UserContext {
     stdout_buf: [u8; APP_STDOUT_CAP],
     stdout_len: usize,
     sensor_denied_count: u32,
+    keystroke_denied_count: u32,
     trace_tokens: [u8; 32],
     trace_len: usize,
 }
@@ -138,6 +207,7 @@ static mut ACTIVE_USER: UserContext = UserContext {
     stdout_buf: [0u8; APP_STDOUT_CAP],
     stdout_len: 0,
     sensor_denied_count: 0,
+    keystroke_denied_count: 0,
     trace_tokens: [0u8; 32],
     trace_len: 0,
 };
@@ -382,6 +452,39 @@ pub extern "C" fn rust_syscall_dispatcher(id: u64, arg0: u64, arg1: u64, arg2: u
                 }
                 0
             }
+            SYS_READ_KEY => {
+                // Direct kernel-to-focused-app delivery: reject overlays (pid=103) and any unfocused app!
+                if !is_valid_user_slice(arg0, arg1) {
+                    return -14; // EFAULT
+                }
+                if ctx.pid == 103 {
+                    ctx.keystroke_denied_count = ctx.keystroke_denied_count.saturating_add(1);
+                    return -1; // EPERM: Overlays/compositor may never intercept keystrokes
+                }
+                let focused = FOCUSED_KEY_PID.load(Ordering::Acquire);
+                let owner = KEY_QUEUE_OWNER.load(Ordering::Acquire);
+                if focused == 0 || ctx.pid != focused || owner != ctx.pid {
+                    ctx.keystroke_denied_count = ctx.keystroke_denied_count.saturating_add(1);
+                    return -13; // EACCES: Unfocused process cannot read keystrokes
+                }
+                let req = (arg1 as usize).min(32);
+                let avail = KEY_QUEUE_LEN.load(Ordering::Acquire) as usize;
+                let drain = req.min(avail);
+                let out_slice = core::slice::from_raw_parts_mut(arg0 as *mut u8, drain);
+                for (i, dst) in out_slice.iter_mut().enumerate() {
+                    *dst = KEY_QUEUE[i].load(Ordering::Acquire);
+                }
+                // Shift remaining queued keys and zero vacated slots
+                for i in 0..avail.saturating_sub(drain) {
+                    let v = KEY_QUEUE[i + drain].load(Ordering::Acquire);
+                    KEY_QUEUE[i].store(v, Ordering::Release);
+                }
+                for i in avail.saturating_sub(drain)..KEY_QUEUE.len() {
+                    KEY_QUEUE[i].store(0, Ordering::Release);
+                }
+                KEY_QUEUE_LEN.store(avail.saturating_sub(drain) as u8, Ordering::Release);
+                drain as isize
+            }
             _ => -38, // ENOSYS
         }
     }
@@ -390,6 +493,7 @@ pub extern "C" fn rust_syscall_dispatcher(id: u64, arg0: u64, arg1: u64, arg2: u
 pub struct Ring3ExecutionReport {
     pub exit_code: i32,
     pub sensor_denied_count: u32,
+    pub keystroke_denied_count: u32,
     pub stdout_snapshot: [u8; 512],
     pub stdout_len: usize,
 }
@@ -473,6 +577,7 @@ pub fn execute_ring3_elf(
         }
         ctx.stdout_len = 0;
         ctx.sensor_denied_count = 0;
+        ctx.keystroke_denied_count = 0;
         ctx.trace_len = 0;
     }
 
@@ -489,12 +594,19 @@ pub fn execute_ring3_elf(
 
     // Export real collected Ring 3 syscall trace tokens for ML training/verification
     // SAFETY: Single-threaded read of finished Ring 3 trace buffer after exiting CPL=3. Logged as UNSAFE-0018.
-    let (sensor_denied_count, copy_len, snap, trace_len, trace_arr) = unsafe {
+    let (sensor_denied_count, keystroke_denied_count, copy_len, snap, trace_len, trace_arr) = unsafe {
         let ctx = &*addr_of_mut!(ACTIVE_USER);
         let copy_len = ctx.stdout_len.min(512);
         let mut s = [0u8; 512];
         s[..copy_len].copy_from_slice(&ctx.stdout_buf[..copy_len]);
-        (ctx.sensor_denied_count, copy_len, s, ctx.trace_len, ctx.trace_tokens)
+        (
+            ctx.sensor_denied_count,
+            ctx.keystroke_denied_count,
+            copy_len,
+            s,
+            ctx.trace_len,
+            ctx.trace_tokens,
+        )
     };
 
     let _ = serial_print("[TRACE-COLLECT] seq=");
@@ -512,6 +624,7 @@ pub fn execute_ring3_elf(
     Ok(Ring3ExecutionReport {
         exit_code,
         sensor_denied_count,
+        keystroke_denied_count,
         stdout_snapshot: snap,
         stdout_len: copy_len,
     })
@@ -580,6 +693,7 @@ pub fn execute_ring3_compositor(
         ctx.cnode.slots[0] = fb_cap; // Strictly ONLY the framebuffer capability
         ctx.stdout_len = 0;
         ctx.sensor_denied_count = 0;
+        ctx.keystroke_denied_count = 0;
         ctx.trace_len = 0;
         ACTIVE_DAMAGE_COUNT = 0;
         write_volatile(addr_of_mut!(ACTIVE_GUI_SNAPSHOT), *snapshot);
@@ -593,18 +707,19 @@ pub fn execute_ring3_compositor(
     set_user_arena_mapping(false);
 
     // SAFETY: Scrubbing Ring 3 compositor arena after run/crash before reading stdout snapshot. Logged as UNSAFE-0018.
-    let (copy_len, snap, sensor_denied_count) = unsafe {
+    let (copy_len, snap, sensor_denied_count, keystroke_denied_count) = unsafe {
         write_bytes(USER_ARENA_BASE as *mut u8, 0, (USER_ARENA_END - USER_ARENA_BASE) as usize);
         let ctx = &*addr_of_mut!(ACTIVE_USER);
         let copy_len = ctx.stdout_len.min(512);
         let mut s = [0u8; 512];
         s[..copy_len].copy_from_slice(&ctx.stdout_buf[..copy_len]);
-        (copy_len, s, ctx.sensor_denied_count)
+        (copy_len, s, ctx.sensor_denied_count, ctx.keystroke_denied_count)
     };
 
     Ok(Ring3ExecutionReport {
         exit_code,
         sensor_denied_count,
+        keystroke_denied_count,
         stdout_snapshot: snap,
         stdout_len: copy_len,
     })

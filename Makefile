@@ -3,8 +3,9 @@ export CARGO_CFG_CURVE25519_DALEK_BACKEND := serial
 export LC_ALL := C
 export TZ := UTC
 export SOURCE_DATE_EPOCH ?= 1733270400
-CARGO ?= /home/smileyface/.rustup/toolchains/nightly-2024-11-01-x86_64-unknown-linux-gnu/bin/cargo
+CARGO ?= cargo
 CARGO_HOME ?= $(CURDIR)/.cargo-cache
+OFFLINE_FLAG := $(if $(wildcard $(CARGO_HOME)/registry),--offline,)
 REMAP_FLAGS := --remap-path-prefix=$(CURDIR)=/hunt-os --remap-path-prefix=$(CARGO_HOME)=/cargo-home
 NASM ?= nasm
 LD ?= ld
@@ -29,7 +30,7 @@ MBR_BIN := $(TARGET_DIR)/mbr512.bin
 UEFI_BIN := $(TARGET_DIR)/x86_64-unknown-uefi/debug/hunt_uefi.efi
 UEFI_ESP := $(TARGET_DIR)/uefi_esp.img
 
-.PHONY: all build run run-gui run-gui-classic run-tpm debug iso sign-release pre-publish-check test test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-gui-classic test-display test-huntdoc fuzz-huntdoc test-wm test-parity test-hardening test-unit test-stress test-perf soak-24h test-powercut test-hw-matrix test-repro test-release test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
+.PHONY: all build run run-gui run-gui-classic run-tpm debug iso sign-release pre-publish-check test test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-gui-classic test-display test-huntdoc fuzz-huntdoc fuzz-parsers test-manual test-wm test-parity test-input test-features test-hardening test-unit test-stress test-perf soak-24h test-powercut test-hw-matrix test-repro test-release test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
 
 all: build disk uefi
 
@@ -43,7 +44,7 @@ $(INTERRUPTS_OBJ): boot/interrupts.asm | $(TARGET_DIR)
 	$(NASM) -f elf64 -o $(INTERRUPTS_OBJ) boot/interrupts.asm
 
 $(RUST_LIB): Cargo.toml rust-toolchain.toml kernel/src/lib.rs
-	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target x86_64-unknown-none --lib --offline
+	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target x86_64-unknown-none --lib $(OFFLINE_FLAG)
 
 $(KERNEL_ELF): $(BOOT_OBJ) $(RUST_LIB) boot/linker_multiboot.ld
 	$(LD) -n -T boot/linker_multiboot.ld -o $(KERNEL_ELF) $(BOOT_OBJ) $(RUST_LIB)
@@ -59,16 +60,16 @@ $(STAGE2_BIN): boot/stage2.asm | $(TARGET_DIR)
 
 USER_HAPP := $(TARGET_DIR)/hello_app.happ
 
-$(USER_HAPP): userland/libc_lite/src/lib.rs userland/hello_app/src/main.rs userland/anomaly_service/src/main.rs userland/anomaly_service/src/weights.rs userland/compositor_svc/src/main.rs userland/compositor_svc/src/assets.rs kernel/src/gui/font.rs kernel/src/gui/text_cell.rs kernel/src/gui/wm.rs userland/user.ld tools/sign_happ.py | $(TARGET_DIR)
-	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/hello_app/Cargo.toml --target x86_64-unknown-none --release --offline
+$(USER_HAPP): userland/libc_lite/src/lib.rs userland/hello_app/src/main.rs userland/anomaly_service/src/main.rs userland/anomaly_service/src/weights.rs userland/compositor_svc/src/main.rs userland/compositor_svc/src/assets.rs kernel/src/gui/font.rs kernel/src/gui/sprites.rs kernel/src/gui/text_cell.rs kernel/src/gui/wm.rs kernel/src/gui/huntdoc.rs userland/user.ld tools/sign_happ.py | $(TARGET_DIR)
+	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/hello_app/Cargo.toml --target x86_64-unknown-none --release $(OFFLINE_FLAG)
 	$(OBJCOPY) --strip-all userland/hello_app/target/x86_64-unknown-none/release/hello_app $(TARGET_DIR)/hello_app.elf
-	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/anomaly_service/Cargo.toml --target x86_64-unknown-none --release --offline
+	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/anomaly_service/Cargo.toml --target x86_64-unknown-none --release $(OFFLINE_FLAG)
 	$(OBJCOPY) --strip-all userland/anomaly_service/target/x86_64-unknown-none/release/anomaly_service $(TARGET_DIR)/anomaly_service.elf
-	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/compositor_svc/Cargo.toml --target x86_64-unknown-none --release --offline
+	CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C target-feature=-sse,-sse2 -C relocation-model=static -C link-arg=-no-pie -C link-arg=-T$(CURDIR)/userland/user.ld" $(CARGO) build --manifest-path userland/compositor_svc/Cargo.toml --target x86_64-unknown-none --release $(OFFLINE_FLAG)
 	$(OBJCOPY) --strip-all userland/compositor_svc/target/x86_64-unknown-none/release/compositor_svc $(TARGET_DIR)/compositor_svc.elf
 	python3 tools/sign_happ.py --elf $(TARGET_DIR)/hello_app.elf --anomaly-elf $(TARGET_DIR)/anomaly_service.elf --compositor-elf $(TARGET_DIR)/compositor_svc.elf --out-dir $(TARGET_DIR)
 
-$(KERNEL_ELF64): Cargo.toml rust-toolchain.toml $(USER_HAPP) kernel/src/main.rs kernel/src/no_std_tests.rs kernel/src/stress.rs kernel/src/audit_log.rs kernel/src/deadman.rs kernel/src/ttd.rs kernel/src/gdt.rs kernel/src/idt.rs kernel/src/apic.rs kernel/src/interrupts.rs kernel/src/capability.rs kernel/src/syscall.rs kernel/src/app_loader.rs kernel/src/persona.rs kernel/src/tools.rs kernel/src/shell/mod.rs kernel/src/gui/mod.rs kernel/src/gui/display.rs kernel/src/gui/compositor.rs kernel/src/gui/wm.rs kernel/src/gui/font.rs kernel/src/gui/text_cell.rs kernel/src/gui/huntdoc.rs kernel/src/gui/huntdoc_views.rs kernel/src/gui/trusted_input.rs kernel/src/drivers/framebuffer.rs kernel/src/crypto/mod.rs kernel/src/crypto/tpm.rs kernel/src/crypto/fde.rs kernel/src/crypto/shamir.rs kernel/src/crypto/duress.rs kernel/src/crypto/csprng.rs kernel/src/crypto/locked_keys.rs kernel/src/crypto/hw_mem_enc.rs kernel/src/crypto/dudect.rs kernel/src/crypto/vectors.rs kernel/src/drivers/mod.rs kernel/src/drivers/pci.rs kernel/src/drivers/net/e1000.rs kernel/src/drivers/storage/ata_pio.rs kernel/src/fs/mod.rs kernel/src/fs/vfs.rs kernel/src/fs/ext2.rs kernel/src/fs/lfs.rs kernel/src/fs/ephemeral.rs kernel/src/fs/scrub.rs kernel/src/fs/canary.rs kernel/src/net/mod.rs kernel/src/net/smol_stack.rs kernel/src/net/wireguard.rs kernel/src/net/wire_leak_probe.rs kernel/src/net/killswitch.rs kernel/src/net/identity.rs kernel/src/net/arti_tor.rs kernel/src/net/telemetry.rs boot/linker.ld $(TARGET_JSON) $(INTERRUPTS_OBJ)
+$(KERNEL_ELF64): Cargo.toml rust-toolchain.toml $(USER_HAPP) kernel/src/main.rs kernel/src/no_std_tests.rs kernel/src/stress.rs kernel/src/audit_log.rs kernel/src/deadman.rs kernel/src/ttd.rs kernel/src/gdt.rs kernel/src/idt.rs kernel/src/apic.rs kernel/src/interrupts.rs kernel/src/capability.rs kernel/src/syscall.rs kernel/src/app_loader.rs kernel/src/persona.rs kernel/src/tools.rs kernel/src/shell/mod.rs kernel/src/gui/mod.rs kernel/src/gui/display.rs kernel/src/gui/boot_screen.rs kernel/src/gui/compositor.rs kernel/src/gui/wm.rs kernel/src/gui/font.rs kernel/src/gui/sprites.rs kernel/src/gui/text_cell.rs kernel/src/gui/huntdoc.rs kernel/src/gui/huntdoc_views.rs kernel/src/gui/huntscript.rs kernel/src/gui/trusted_input.rs kernel/src/drivers/framebuffer.rs kernel/src/drivers/ps2.rs kernel/src/crypto/mod.rs kernel/src/crypto/tpm.rs kernel/src/crypto/fde.rs kernel/src/crypto/shamir.rs kernel/src/crypto/duress.rs kernel/src/crypto/csprng.rs kernel/src/crypto/locked_keys.rs kernel/src/crypto/hw_mem_enc.rs kernel/src/crypto/dudect.rs kernel/src/crypto/vectors.rs kernel/src/drivers/mod.rs kernel/src/drivers/pci.rs kernel/src/drivers/net/e1000.rs kernel/src/drivers/storage/ata_pio.rs kernel/src/fs/mod.rs kernel/src/fs/vfs.rs kernel/src/fs/ext2.rs kernel/src/fs/lfs.rs kernel/src/fs/ephemeral.rs kernel/src/fs/scrub.rs kernel/src/fs/canary.rs kernel/src/net/mod.rs kernel/src/net/smol_stack.rs kernel/src/net/wireguard.rs kernel/src/net/wire_leak_probe.rs kernel/src/net/killswitch.rs kernel/src/net/identity.rs kernel/src/net/arti_tor.rs kernel/src/net/telemetry.rs boot/linker.ld $(TARGET_JSON) $(INTERRUPTS_OBJ)
 	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release
 	$(OBJCOPY) --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_stripped.elf
 
@@ -191,6 +192,14 @@ test-huntdoc: disk
 fuzz-huntdoc:
 	cd fuzz && cargo +nightly-2024-11-01 fuzz run fuzz_huntdoc -- -max_total_time=$${FUZZ_SECONDS:-3600} -print_final_stats=1
 
+fuzz-parsers:
+	@chmod +x tests/fuzz_parsers.sh
+	@FUZZ_SECONDS=$${FUZZ_SECONDS:-3600} ./tests/fuzz_parsers.sh
+
+test-manual: disk
+	@chmod +x tests/test_manual_and_sprites.sh
+	@./tests/test_manual_and_sprites.sh
+
 test-wm: disk
 	@chmod +x tests/test_wm_supervisor.sh
 	@./tests/test_wm_supervisor.sh
@@ -198,6 +207,14 @@ test-wm: disk
 test-parity: $(STAGE1_BIN) $(STAGE2_BIN) $(USER_HAPP) $(INTERRUPTS_OBJ)
 	@chmod +x tests/test_huntdoc_vs_classic.sh
 	@./tests/test_huntdoc_vs_classic.sh
+
+test-input: disk
+	@chmod +x tests/test_input_security.sh
+	@./tests/test_input_security.sh
+
+test-features: disk
+	@chmod +x tests/test_milestone_4features.sh
+	@./tests/test_milestone_4features.sh
 
 test-hardening: disk
 	@chmod +x tests/test_hardening.sh
@@ -257,7 +274,7 @@ test-release: sign-release
 
 test: test-step0
 
-test-all: test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-gui-classic test-display test-huntdoc test-wm test-parity test-hardening test-unit test-perf test-hw-matrix test-release test-custom test-uefi test-limine test-legacy test-tamper
+test-all: test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-gui-classic test-display test-huntdoc test-manual test-wm test-parity test-input test-features test-hardening test-unit test-perf test-hw-matrix test-release test-custom test-uefi test-limine test-legacy test-tamper
 
 clean:
 	rm -rf $(TARGET_DIR) userland/hello_app/target userland/anomaly_service/target userland/compositor_svc/target

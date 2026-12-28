@@ -252,6 +252,30 @@ impl GridWmState {
         Some(pane)
     }
 
+    /// Apply scroll wheel delta to a specific pane (`wheel > 0` scrolls down, `wheel < 0` scrolls up).
+    pub fn scroll_pane(&mut self, pane: PaneId, wheel_delta: i8) -> u16 {
+        let idx = pane as usize;
+        if wheel_delta > 0 {
+            self.scroll_offsets[idx] = self.scroll_offsets[idx].saturating_add(wheel_delta as u16);
+        } else if wheel_delta < 0 {
+            self.scroll_offsets[idx] =
+                self.scroll_offsets[idx].saturating_sub((-wheel_delta) as u16);
+        }
+        self.scroll_offsets[idx]
+    }
+
+    /// Scroll the pane currently under logical `(lx, ly)` using the mouse wheel delta.
+    pub fn scroll_at_logical_px(
+        &mut self,
+        lx: usize,
+        ly: usize,
+        wheel_delta: i8,
+    ) -> Option<(PaneId, u16)> {
+        let pane = self.pane_at_cell(lx / 8, ly / 8)?;
+        let off = self.scroll_pane(pane, wheel_delta);
+        Some((pane, off))
+    }
+
     /// Capture a supervisor state digest to verify layout & focus restoration across restarts.
     pub fn layout_state_digest(&self) -> u64 {
         let mut h: u64 = 0xCBF2_9CE4_8422_2325;

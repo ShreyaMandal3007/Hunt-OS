@@ -52,9 +52,20 @@ for marker in \
     "[DISPLAY] Logical 640x480x16 double-buffer, damage rects & 30 fps cap verified" \
     "[WATCHDOG] Ring 3 compositor crashed -> triggering automatic restart" \
     "[WATCHDOG] Compositor restarted cleanly & rendered healthy frame in CPL=3" \
+    "[BOOT-GUI] First Ring 3 HuntUI desktop frame & Trusted Bar presented" \
     "[WM-GRID] 80x60 Tiling WM (single/double frames, persona color, kbd/mouse focus) PASSED" \
-    "[SUPERVISOR-50X] Killed compositor 50/50 times (#UD/#PF/SIGKILL); recovered & restored 80x60 layout every time; kernel & Trusted Bar unaffected PASSED" \
+    "[SUPERVISOR-100X] Killed compositor 100/100 times (#UD/#PF/SIGKILL); recovered & restored 80x60 layout every time; kernel & Trusted Bar unaffected PASSED" \
+    "[MANUAL-F1-SPRITES] 5-page HuntDoc manual (F1) + 8x 16x16 4-bit original sprites PASSED" \
+    "[PERSONA-1000X] Verified 1000/1000 HuntUI persona switches" \
+    "[INPUT-LATENCY] Kernel PS/2->Ring3->Present cycle telemetry bounded" \
+    "[BOOT-SCREEN] Stage 1/7 Crypto & Kernel SHA-256 Digest -> [ OK ]" \
+    "[BOOT-SCREEN] Stage 5/7 HuntUI Ring 3 Desktop & Shell -> [ OK ]" \
+    "[BOOT-SCREEN] Stage 7/7 Network Tor / WireGuard & Hardening -> [ OK ]" \
     "[HUNTDOC-UI] Terminal, QuickSettings(CNode-cap), PersonaSwitcher, why/kmem/hex/disasm/jobs & clickable CapCard/PID PASSED" \
+    "[TRUSTED-INPUT-DIRECT] 16x16 cursor, hit-testing, scroll wheel, key repeat, shortcuts & malicious-unfocused/overlay keystroke block PASSED" \
+    "[TRUSTED-BAR-FULL] 4x4 boot grid, persona, Tor/VPN/cam/mic lights, kill-switch & focused CAPS count PASSED" \
+    "[CAP-CARD-PROC] Clickable per-process Capability Card (caps, rights, conn, origin, sig) PASSED" \
+    "[HUNTSCRIPT-F5] F5 sandboxed HuntScript with declared manifest + mismatch refusal PASSED" \
     "[PARITY-VECTOR] " \
     "[COMP-RING3] Frame rendered in CPL=3 holding only PhysicalFrame cap (0 heap allocs)" \
     "[CONSOLE-FALLBACK] Kernel VGA 80x25 + Serial text console active" \

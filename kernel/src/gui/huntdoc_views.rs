@@ -378,10 +378,12 @@ pub fn build_persona_switcher_huntdoc(persona: &PersonaManager, out: &mut HuntDo
     out.push_str("\n");
 }
 
-/// Build clickable `why` Audit Report HuntDoc (PID link + clickable `cap:<slot>` links).
-pub fn build_why_huntdoc(
+/// Build clickable per-process Capability Card & `why` Audit Report HuntDoc listing
+/// Origin, Signature status, active Capabilities + Rights, Connections & clickable `cap:<slot>`.
+pub fn build_process_capability_card(
     target: &str,
     pid: u64,
+    signer_verified: bool,
     persona: &PersonaManager,
     app_sha: &[u8; 32],
     cnode: &CNode,
@@ -390,9 +392,7 @@ pub fn build_why_huntdoc(
     out.clear();
     let p = persona.current();
     let tgt = if target.is_empty() { "hello_limited_app" } else { target };
-    out.push_str("[color: violet | \\[WHY\\] Audit ");
-    out.push_escaped(tgt, false);
-    out.push_str("] ");
+    out.push_str("[sprite: shield] [color: cyan | CAPABILITY CARD] ");
     let mut pid_link = HuntDocTextBuf::new();
     pid_link.push_str("pid:");
     pid_link.push_u64(pid);
@@ -400,16 +400,24 @@ pub fn build_why_huntdoc(
     pid_lbl.push_str("pid=");
     pid_lbl.push_u64(pid);
     out.push_link(pid_link.as_str(), pid_lbl.as_str());
-    out.push_str("\nOrigin: Ed25519 SHA256=");
+    out.push_str("\n[color: violet | \\[WHY\\] Audit ");
+    out.push_escaped(tgt, false);
+    out.push_str("]\nOrigin : SHA256=");
     for b in &app_sha[..6] {
         out.push_hex_byte(*b);
     }
-    out.push_str(".. | ");
+    out.push_str(".. | Sig=");
+    if signer_verified {
+        out.push_str("[color: mint | Ed25519 VERIFIED (.happ v1)]");
+    } else {
+        out.push_str("[color: red | UNSIGNED/UNTRUSTED]");
+    }
+    out.push_str("\nPersona: ");
     let mut p_link = HuntDocTextBuf::new();
     p_link.push_str("persona:");
     p_link.push_str(p.name);
     out.push_link(p_link.as_str(), p.name);
-    out.push_str("\nCaps:");
+    out.push_str("\nCaps   :");
 
     let mut shown = 0usize;
     for slot in 0..16usize.min(MAX_CNODE_SLOTS) {
@@ -435,14 +443,34 @@ pub fn build_why_huntdoc(
     if shown == 0 {
         out.push_str(" none");
     }
-    out.push_str("\nDenied: Cam,Mic,MINT|REVOKE | KS=");
+    out.push_str("\nDenied : Cam=DENY Mic=DENY IOPort=DENY MINT|REVOKE=DENY");
+    out.push_str("\nConn   : ");
     if p.settings.tor_on {
-        out.push_str("[color: mint | TOR/ARTI]\n");
+        out.push_str("[color: mint | TOR/ARTI(Isolated)]");
     } else if p.settings.vpn_on {
-        out.push_str("[color: cyan | WIREGUARD]\n");
+        out.push_str("[color: cyan | WIREGUARD(Noise_IKpsk2)]");
     } else {
-        out.push_str("[color: red | FAIL-CLOSED]\n");
+        out.push_str("[color: red | FAIL-CLOSED]");
     }
+    out.push_str(" | KS=");
+    out.push_str(if p.settings.tor_on || p.settings.vpn_on {
+        "ARMED"
+    } else {
+        "DROP"
+    });
+    out.push_str("\n");
+}
+
+/// Build clickable `why` Audit Report HuntDoc (delegates to full per-process Capability Card).
+pub fn build_why_huntdoc(
+    target: &str,
+    pid: u64,
+    persona: &PersonaManager,
+    app_sha: &[u8; 32],
+    cnode: &CNode,
+    out: &mut HuntDocTextBuf,
+) {
+    build_process_capability_card(target, pid, true, persona, app_sha, cnode, out);
 }
 
 /// Build Capability Card HuntDoc opened by clicking any `cap:<slot>` link.
@@ -649,9 +677,133 @@ pub fn build_terminal_huntdoc(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualPage {
+    QuickStart = 0,
+    CapabilityModel = 1,
+    Personas = 2,
+    CrashRecovery = 3,
+    SecurityAssumptions = 4,
+}
+
+impl ManualPage {
+    pub const ALL: [Self; 5] = [
+        Self::QuickStart,
+        Self::CapabilityModel,
+        Self::Personas,
+        Self::CrashRecovery,
+        Self::SecurityAssumptions,
+    ];
+
+    pub fn from_target(target: &str) -> Option<Self> {
+        match target {
+            "manual:quickstart" | "manual:1" => Some(Self::QuickStart),
+            "manual:caps" | "manual:2" => Some(Self::CapabilityModel),
+            "manual:personas" | "manual:3" => Some(Self::Personas),
+            "manual:recovery" | "manual:4" => Some(Self::CrashRecovery),
+            "manual:security" | "manual:5" => Some(Self::SecurityAssumptions),
+            _ => None,
+        }
+    }
+}
+
+fn push_manual_nav(out: &mut HuntDocTextBuf) {
+    out.push_str("[sprite: arrow] ");
+    out.push_link("manual:quickstart", "1:Start");
+    out.push_str(" ");
+    out.push_link("manual:caps", "2:Caps");
+    out.push_str(" ");
+    out.push_link("manual:personas", "3:Persona");
+    out.push_str(" ");
+    out.push_link("manual:recovery", "4:Crash");
+    out.push_str(" ");
+    out.push_link("manual:security", "5:Security");
+    out.push_str("\n");
+}
+
+/// Build the In-OS Manual page (`F1`) cleanly as a navigable HuntDoc (`<= 4096 B`).
+pub fn build_manual_huntdoc(page: ManualPage, out: &mut HuntDocTextBuf) {
+    out.clear();
+    out.push_str("[sprite: shield] [color: cyan | HUNT OS MANUAL (F1)]\n");
+    push_manual_nav(out);
+
+    match page {
+        ManualPage::QuickStart => {
+            out.push_str("[color: gold | 1. QUICK START]\n");
+            out.push_str("HuntUI runs on an 80x60 grid (640x480x16 integer-scaled).\n");
+            out.push_str("F-Keys: F1=Manual F2=Settings F3=Persona F4=Why F5=Run F6=Focus.\n");
+            out.push_str("Nav  : F6/Alt+HJKL cycle tiles, Alt+M swaps master, Wheel scrolls.\n");
+            out.push_str("Trust: Press Ctrl+Alt+Home to arm SAS before changing radios/VPN.\n");
+            out.push_str("Shell: why, kmem, hex, disasm, jobs, pipes, let/if/for.\n");
+            out.push_str("Try  : ");
+            out.push_link("pid:101", "Inspect pid=101");
+            out.push_str(" ");
+            out.push_str("[run: help | Run help] [run: why hello_limited_app | Why]\n");
+        }
+        ManualPage::CapabilityModel => {
+            out.push_str("[color: gold | 2. CAPABILITY MODEL]\n");
+            out.push_str("Every Ring 3 process holds a 128-bit CNode table (256 slots max).\n");
+            out.push_str("Authority requires unrevoked tokens; ambient root does not exist.\n");
+            out.push_str("Minting strictly attenuates rights; badges are immutable; revoke\n");
+            out.push_str("cascades transitively along the CDT derivation tree.\n");
+            out.push_str("Apps ship as Ed25519-signed .happ manifests; F5 HuntScript requires\n");
+            out.push_str("a #!huntcap: header matching both script calls and owner CNode.\n");
+            out.push_str("Kernel Trusted Bar rows 0..24 remain U=0 supervisor-only.\n");
+            out.push_str("Card : ");
+            out.push_link("cap:0", "Inspect slot[0]");
+            out.push_str(" ");
+            out.push_link("cap:3", "Inspect slot[3]");
+            out.push_str("\n");
+        }
+        ManualPage::Personas => {
+            out.push_str("[color: gold | 3. PERSONAS & ROUTES]\n");
+            out.push_str("Switch personas atomically (requires SAS + TCB Write cap):\n");
+            out.push_str(" - Anon-Tor : Tor/Arti stream-isolated circuit, UTC-4 coarse clk\n");
+            out.push_str(" - Work-WG  : Noise_IKpsk2 WireGuard tunnel, UTC+1 coarse clk\n");
+            out.push_str(" - Research : Tor/Arti + RAM-only ephemeral crypto-wipe on exit\n");
+            out.push_str("VFS roots (anon:/, work:/, res:/) isolate files per persona.\n");
+            out.push_str("Kernel KillSwitch is fail-closed: down tunnels drop all packets.\n");
+            out.push_str("Switch: ");
+            out.push_button("persona:Anon-Tor", "Anon-Tor");
+            out.push_str(" ");
+            out.push_button("persona:Work-WG", "Work-WG");
+            out.push_str(" ");
+            out.push_link("cap:4", "cap[4:TCB]");
+            out.push_str("\n");
+        }
+        ManualPage::CrashRecovery => {
+            out.push_str("[color: gold | 4. RECOVERING FROM A CRASH]\n");
+            out.push_str("Compositor faults (#UD/#PF/kill) unwind to kernel supervisor,\n");
+            out.push_str("which respawns Ring 3 compositor_svc with PhysicalFrame cap only\n");
+            out.push_str("and restores 80x60 layout, focus pane, and persona frame color.\n");
+            out.push_str("Kernel memory & Trusted Bar pixels remain isolated and untouched.\n");
+            out.push_str("Fallback: if GOP fails (-vga none) or crashes persist, VGA 80x25\n");
+            out.push_str("+ serial text console stays active.\n");
+            out.push_str("Panic Key: Ctrl+Alt+Backspace or USB removal scrubs RAM keys.\n");
+            out.push_str("Next : ");
+            out.push_link("manual:security", "Security Assumptions");
+            out.push_str("\n");
+        }
+        ManualPage::SecurityAssumptions => {
+            out.push_str("[color: gold | 5. SECURITY ASSUMPTIONS]\n");
+            out.push_str("1. TCB: x86_64 CPU/MMU isolation & stage-2 bootloader hashes hold.\n");
+            out.push_str("2. Entropy: If RDRAND absent, RDTSC jitter -> HKDF -> ChaCha20Rng.\n");
+            out.push_str("3. Crypto: Constant-time paths (dudect); TPM PCR\\[0,4,7\\] seals FDE.\n");
+            out.push_str("4. Keys: Offline signing keys required for release (.happ / ISO);\n");
+            out.push_str("   CI builds use an ephemeral dev seed by default.\n");
+            out.push_str("5. Limits: Int8 ML anomaly detector flags only (never kills).\n");
+            out.push_str("   Traffic padding / full cover traffic is post-v1.0.\n");
+            out.push_str("Index: ");
+            out.push_link("manual:quickstart", "Back to Quick Start");
+            out.push_str("\n");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HuntDocClickResult {
     OpenedCapabilityCard(usize),
     OpenedWhyReport(u64),
+    OpenedManualPage(ManualPage),
     ToggledQuickSetting(QuickToggleId),
     SwitchedPersona(PersonaId),
     ExecutedShellAction,
@@ -727,6 +879,11 @@ pub fn handle_huntdoc_click(
         shell.eval_line("hex patch 0x00 0x48", persona);
         build_hex_huntdoc(&shell.hex_ws, card_out);
         return Ok(HuntDocClickResult::ExecutedShellAction);
+    }
+
+    if let Some(page) = ManualPage::from_target(target) {
+        build_manual_huntdoc(page, card_out);
+        return Ok(HuntDocClickResult::OpenedManualPage(page));
     }
 
     Err("Unknown clickable HuntDoc target")

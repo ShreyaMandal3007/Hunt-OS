@@ -75,6 +75,14 @@ test-huntdoc:
 fuzz-huntdoc:
 	make fuzz-huntdoc
 
+# Run >= 1h per target parser fuzzing campaign across fuzz_huntdoc & fuzz_fs_and_app_parsers
+fuzz-parsers:
+	make fuzz-parsers
+
+# Verify 5-page F1 HuntDoc manual & 8x original 16x16 4-bit sprites
+test-manual:
+	make test-manual
+
 # Verify 80x60 Tiling WM (single/double frames, persona colors, kbd/mouse focus) & 50x compositor kill recovery in QEMU
 test-wm:
 	make test-wm
@@ -82,6 +90,14 @@ test-wm:
 # Run side-by-side QEMU parity proof comparing HuntDoc UI vs Classic UI (ui-classic)
 test-parity:
 	make test-parity
+
+# Verify 16x16 cursor, hit-testing, scroll wheel, key repeat, shortcuts & malicious unfocused/overlay input rejection
+test-input:
+	make test-input
+
+# Verify Trusted Bar 4x4 grid/lights/caps, per-process Capability Cards, Staged Boot Screen & F5 HuntScript sandbox
+test-features:
+	make test-features
 
 # Run Security Hardening Suite (Hash Audit Log, Dead-Man Switch, TPM, TTD, Anomaly ML, Miri/ASan/Unsafe Budget)
 test-hardening:

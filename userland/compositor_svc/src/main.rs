@@ -16,6 +16,8 @@ mod assets;
 pub mod font;
 #[path = "../../../kernel/src/gui/huntdoc.rs"]
 pub mod huntdoc;
+#[path = "../../../kernel/src/gui/sprites.rs"]
+pub mod sprites;
 #[path = "../../../kernel/src/gui/text_cell.rs"]
 pub mod text_cell;
 #[path = "../../../kernel/src/gui/wm.rs"]
@@ -24,9 +26,9 @@ pub mod wm;
 use core::arch::asm;
 use core::panic::PanicInfo;
 use core::ptr::{addr_of_mut, write_volatile};
-use libc_lite::{cap_identify, exit, print, syscall3};
+use libc_lite::{cap_identify, exit, hunt_read_key, print, syscall3};
 
-use assets::{CURSOR_ARROW_12X16, HUNT_SHIELD_16X16};
+use assets::{CURSOR_ARROW_16X16};
 use text_cell::TextCellSurface;
 
 const SYS_FB_STATE: u64 = 0x65;
@@ -136,28 +138,25 @@ fn fill_4bpp_rect(base: *mut u8, stride: usize, min_y: usize, w: usize, h: usize
     }
 }
 
-fn draw_shield(base: *mut u8, stride: usize, min_y: usize, w: usize, h: usize, x: usize, y: usize, accent_idx: u8) {
-    for (ry, row) in HUNT_SHIELD_16X16.iter().enumerate() {
-        for (rx, &px) in row.iter().enumerate() {
-            let col = match px {
-                1 => 5,
-                2 => accent_idx,
-                3 => 13,
-                _ => continue,
-            };
-            put_4bpp_px(base, stride, min_y, w, h, x + rx, y + ry, col);
-        }
-    }
+fn draw_shield(base: *mut u8, stride: usize, min_y: usize, w: usize, h: usize, x: usize, y: usize, _accent_idx: u8) {
+    sprites::draw_sprite_16x16_4bpp(
+        |px, py, c| put_4bpp_px(base, stride, min_y, w, h, px, py, c),
+        &sprites::SPRITE_SHIELD_16X16,
+        x,
+        y,
+    );
 }
 
 fn draw_cursor(base: *mut u8, stride: usize, min_y: usize, w: usize, h: usize, cx: usize, cy: usize) {
-    for (ry, row) in CURSOR_ARROW_12X16.iter().enumerate() {
+    for (ry, row) in CURSOR_ARROW_16X16.iter().enumerate() {
         for (rx, &px) in row.iter().enumerate() {
-            if px == 1 {
-                put_4bpp_px(base, stride, min_y, w, h, cx + rx, cy + ry, 0);
-            } else if px == 2 {
-                put_4bpp_px(base, stride, min_y, w, h, cx + rx, cy + ry, 6);
-            }
+            let col = match px {
+                1 => 0,  // Obsidian border
+                2 => 6,  // PureSnow body
+                3 => 14, // SkyCyan inner highlight
+                _ => continue,
+            };
+            put_4bpp_px(base, stride, min_y, w, h, cx + rx, cy + ry, col);
         }
     }
 }
@@ -381,7 +380,7 @@ fn render_desktop_cells(snap: &GuiRenderSnapshot, cells: &mut TextCellSurface) -
         frame_fg,
     );
     let cy = (snap.cursor_y as usize).clamp(min_y, h.saturating_sub(16));
-    let cx = (snap.cursor_x as usize).min(w.saturating_sub(12));
+    let cx = (snap.cursor_x as usize).min(w.saturating_sub(16));
     draw_cursor(base, stride, min_y, w, h, cx, cy);
     1
 }
@@ -469,6 +468,17 @@ fn render_huntdoc_panes(snap: &GuiRenderSnapshot, cells: &mut TextCellSurface) -
     let stride = snap.surface_stride as usize;
     let base = snap.surface_base as *mut u8;
     let _ = cells.flush_to_4bpp(|x, y, c| put_4bpp_px(base, stride, min_y, w, h, x, y, c), min_y);
+    // Draw small original 16x16 4-bit sprite icon bar along bottom of Inspector tile in Ring 3
+    let ix = (a_rect.col as usize + 2) * 8;
+    let iy = (a_rect.row as usize + a_rect.h as usize).saturating_sub(3) * 8;
+    for (idx, spr) in sprites::HUNT_SPRITE_SET.iter().take(4).enumerate() {
+        sprites::draw_sprite_16x16_4bpp(
+            |px, py, c| put_4bpp_px(base, stride, min_y, w, h, px, py, c),
+            spr,
+            ix + idx * 24,
+            iy,
+        );
+    }
     1
 }
 
@@ -589,6 +599,18 @@ pub extern "C" fn _start() -> ! {
     // Probe mode=6: Simulate forced external process kill (SIGKILL -> exit(-9))
     if snap.mode == 6 {
         exit(-9);
+    }
+
+    // Probe mode=8: Overlay keystroke interception attempt MUST be denied cleanly
+    if snap.mode == 8 {
+        let mut trap = [0u8; 4];
+        let rc = hunt_read_key(trap.as_mut_ptr(), trap.len());
+        if rc >= 0 || trap != [0u8; 4] {
+            print("[SECURITY BREACH] Overlay intercepted keystrokes!\n");
+            exit(99);
+        }
+        print("[COMP-RING3] Overlay keystroke intercept DENIED cleanly (EPERM)\n");
+        exit(0);
     }
 
     let min_y = snap.trusted_bar_px as usize;

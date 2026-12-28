@@ -145,6 +145,7 @@ pub struct MousePacket {
     pub middle_button: bool,
     pub dx: i16,
     pub dy: i16,
+    pub wheel: i8,
 }
 
 /// Parse a standard 3-byte PS/2 mouse packet
@@ -184,7 +185,21 @@ pub fn parse_mouse_packet(packet: &[u8; 3]) -> Result<MousePacket, &'static str>
         middle_button: (flags & 0x04) != 0,
         dx,
         dy,
+        wheel: 0,
     })
+}
+
+/// Parse a 4-byte IntelliMouse PS/2 packet with signed Z-axis scroll wheel (-8..=+7).
+pub fn parse_mouse_packet_intellimouse(packet: &[u8; 4]) -> Result<MousePacket, &'static str> {
+    let mut base = parse_mouse_packet(&[packet[0], packet[1], packet[2]])?;
+    let raw_z = (packet[3] & 0x0F) as i8;
+    // Sign-extend 4-bit nibble
+    base.wheel = if (raw_z & 0x08) != 0 {
+        raw_z | !0x0F
+    } else {
+        raw_z
+    };
+    Ok(base)
 }
 
 /// Initialize the 8042 PS/2 controller, keyboard and mouse
@@ -261,6 +276,7 @@ pub fn fuzz_ps2_parsers() -> Result<(), &'static str> {
 
     for packet in &test_packets {
         let _ = parse_mouse_packet(packet);
+        let _ = parse_mouse_packet_intellimouse(&[packet[0], packet[1], packet[2], 0x0F]);
     }
 
     serial_print("[FUZZ] PS/2 scancode & mouse packet fuzzing passed with zero panics\n")?;

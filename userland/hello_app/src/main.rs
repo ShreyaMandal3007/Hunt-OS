@@ -3,16 +3,27 @@
 
 use core::panic::PanicInfo;
 use libc_lite::{
-    cap_identify, clock_gettime, exit, format_u64, getpid, hunt_request_sensor, malloc, print,
-    Timespec,
+    cap_identify, clock_gettime, exit, format_u64, getpid, hunt_read_key, hunt_request_sensor,
+    malloc, print, Timespec,
 };
 
 #[link_section = ".text._start"]
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    print("[USER-RING3] hello_app started via libc-lite _start (CPL=3)\n");
-
     let pid = getpid();
+    if pid == 104 {
+        // Malicious / unfocused process probe: attempts to sniff keystrokes via SYS_READ_KEY!
+        let mut sniff = [0u8; 4];
+        let rc = hunt_read_key(sniff.as_mut_ptr(), sniff.len());
+        if rc >= 0 || sniff != [0u8; 4] {
+            print("[SECURITY BREACH] Unfocused app read keystrokes!\n");
+            exit(99);
+        }
+        print("[USER-RING3] Malicious unfocused pid=104 keystroke read DENIED (EACCES)\n");
+        exit(0);
+    }
+
+    print("[USER-RING3] hello_app started via libc-lite _start (CPL=3)\n");
     let mut num_buf = [0u8; 20];
     print("[USER-RING3] sys_getpid=");
     print(format_u64(pid.max(0) as u64, &mut num_buf));
@@ -46,6 +57,11 @@ pub extern "C" fn _start() -> ! {
     let cam_res = hunt_request_sensor(1);
     if cam_res < 0 {
         print("[USER-RING3] Camera access properly DENIED (EACCES)\n");
+        let mut kbuf = [0u8; 8];
+        let klen = hunt_read_key(kbuf.as_mut_ptr(), kbuf.len());
+        if klen > 0 && kbuf[0] != 0 {
+            print("[USER-RING3] Focused app received direct kernel keystroke OK\n");
+        }
         exit(0);
     }
 

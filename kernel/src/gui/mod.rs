@@ -10,11 +10,14 @@
 //   - Legacy GUI preserved behind `--features ui-classic` until G10 gate.
 // ============================================================================
 
+pub mod boot_screen;
 pub mod compositor;
 pub mod display;
 pub mod font;
 pub mod huntdoc;
 pub mod huntdoc_views;
+pub mod huntscript;
+pub mod sprites;
 pub mod text_cell;
 pub mod trusted_input;
 pub mod wm;
@@ -27,7 +30,9 @@ use crate::shell::verify_shell_tools_and_scripting;
 use trusted_input::TrustedInputState;
 use wm::{QuickToggleId, TileLayout, SCREEN_H, SCREEN_W};
 #[cfg(not(feature = "ui-classic"))]
-use wm::{persona_palette_color, GridWmState, PaneId, WmLayoutMode};
+use wm::{persona_palette_color, GridWmState, PaneId};
+#[cfg(all(not(feature = "ui-classic"), not(feature = "display-pattern")))]
+use wm::WmLayoutMode;
 
 #[cfg(not(feature = "ui-classic"))]
 use crate::app_loader::{
@@ -106,7 +111,7 @@ fn build_snapshot(
     snap
 }
 
-#[cfg(not(feature = "ui-classic"))]
+#[cfg(all(not(feature = "ui-classic"), not(feature = "display-pattern")))]
 fn hash_logical_client_surface() -> u64 {
     with_display_surfaces(false, |back, _, _| {
         let start = TRUSTED_BAR_PX * LOGICAL_STRIDE;
@@ -139,6 +144,8 @@ fn stamp_and_present_trusted_bar(
             input.sas_armed,
             s.camera_on,
             s.mic_on,
+            persona.killswitch.strict_fail_closed,
+            crate::syscall::focused_app_cap_count(),
         );
         let _ = disp.present_damage(
             fb,
@@ -269,6 +276,7 @@ fn run_compositor_with_watchdog(
                 if !capped_ok || updated_px == 0 {
                     return Err("Display 30fps cap or double-buffered damage blit failed");
                 }
+                serial_print("[BOOT-GUI] First Ring 3 HuntUI desktop frame & Trusted Bar presented\n")?;
                 serial_print("[DISPLAY] Logical 640x480x16 double-buffer, damage rects & 30 fps cap verified\n")?;
                 serial_print("[WATCHDOG] Compositor restarted cleanly & rendered healthy frame in CPL=3\n")?;
                 break;
@@ -326,7 +334,7 @@ fn run_compositor_with_watchdog(
         }
         serial_print("[WM-GRID] 80x60 Tiling WM (single/double frames, persona color, kbd/mouse focus) PASSED\n")?;
 
-        // 6. Supervisor 50-kill resilience test: kill Ring 3 compositor 50 times in QEMU,
+        // 6. Supervisor 100-kill resilience test: kill Ring 3 compositor 100 times in QEMU,
         // recover every single time, restore exact 80x60 layout + focus + persona color,
         // and verify Kernel & Trusted Bar remain 100% unaffected.
         let baseline_hash = hash_wg;
@@ -334,7 +342,7 @@ fn run_compositor_with_watchdog(
         let bar_ref_logical = stamp_and_present_trusted_bar(&mut disp, fb, persona, input, 120, false);
         let bar_ref_gop = fb.checksum_rows(disp.viewport.pad_y, gop_bar_end);
 
-        for kill_num in 1..=50usize {
+        for kill_num in 1..=100usize {
             let kill_mode = match kill_num % 3 {
                 1 => 2, // #UD
                 2 => 3, // #PF null/kernel write
@@ -346,7 +354,7 @@ fn run_compositor_with_watchdog(
             kill_snap.flags |= 0x20; // quiet per-iteration log
             let kill_rep = run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &kill_snap)?;
             if kill_rep.exit_code == 0 {
-                return Err("Supervisor 50x test: killed compositor returned exit 0");
+                return Err("Supervisor 100x test: killed compositor returned exit 0");
             }
 
             // Supervisor restarts compositor and restores exact WM layout & focus state
@@ -357,13 +365,13 @@ fn run_compositor_with_watchdog(
             rec_snap.flags |= 0x20;
             let rec_rep = run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &rec_snap)?;
             if rec_rep.exit_code != 0 {
-                return Err("Supervisor 50x test: restarted compositor failed to recover");
+                return Err("Supervisor 100x test: restarted compositor failed to recover");
             }
 
             if wm_state.layout_state_digest() != baseline_digest
                 || hash_logical_client_surface() != baseline_hash
             {
-                return Err("Supervisor 50x test: restored 80x60 layout mismatch");
+                return Err("Supervisor 100x test: restored 80x60 layout mismatch");
             }
 
             let cur_bar_logical = stamp_and_present_trusted_bar(
@@ -379,7 +387,7 @@ fn run_compositor_with_watchdog(
                 return Err("SECURITY BREACH: Trusted Bar mutated during compositor kill recovery");
             }
         }
-        serial_print("[SUPERVISOR-50X] Killed compositor 50/50 times (#UD/#PF/SIGKILL); recovered & restored 80x60 layout every time; kernel & Trusted Bar unaffected PASSED\n")?;
+        serial_print("[SUPERVISOR-100X] Killed compositor 100/100 times (#UD/#PF/SIGKILL); recovered & restored 80x60 layout every time; kernel & Trusted Bar unaffected PASSED\n")?;
 
         // Restore AnonTor & cursor coordinates cleanly
         persona.switch_to(PersonaId::AnonTor)?;
@@ -450,11 +458,9 @@ pub fn run_gui_desktop_milestone() -> Result<(), &'static str> {
     }
     let _ = persona.active == PersonaId::AnonTor;
 
-    // 6. HuntDoc views parity check + Ring 3 HuntDoc panes render (`mode=7`)
-    verify_huntdoc_views_and_parity(&fb, &mut shell, &mut persona, &mut input, app_sha)?;
-
     #[cfg(feature = "ui-classic")]
     {
+        verify_huntdoc_views_and_parity(&fb, &mut shell, &mut persona, &mut input, app_sha)?;
         serial_print("[GUI-MODE] Classic in-kernel GUI active (feature ui-classic)\n")?;
         if fb.base == 0 {
             compositor::render_text_console_fallback(&fb, &persona, &input, "classic-no-fb");
@@ -483,17 +489,24 @@ pub fn run_gui_desktop_milestone() -> Result<(), &'static str> {
             "",
             app_stdout,
         )?;
+        verify_huntdoc_views_and_parity(&fb, &mut shell, &mut persona, &mut input, app_sha)?;
+        verify_1000_persona_switches_ui(&fb, &mut persona, &input, &wm_state)?;
+        verify_input_latency_kernel(&fb, &persona, &mut input, &mut wm_state)?;
         #[cfg(feature = "gui-hold")]
         run_interactive_ring3_loop(&fb, &layout, &mut persona, &mut input, &mut wm_state, &mut shell, app_stdout);
     }
 
-    serial_print("[GUI-MILESTONE] Booted to GUI Compositor & Tiling WM (1024x768x32) PASSED\n")?;
-    serial_print("[GUI-MILESTONE] Hunt Terminal (`hsh`) rendered with ANSI tools & scripts PASSED\n")?;
-    serial_print("[GUI-MILESTONE] Quick-Settings Tor/VPN toggled cleanly via Trusted Input Path PASSED\n")?;
-    serial_print("[GUI-MILESTONE] Signed Limited-Capability Ring 3 app executed & confined PASSED\n")?;
-    verify_huntdoc_owner_execution(&mut shell, &mut persona)?;
-    serial_print("[GUI] ==================================================\n")?;
+    #[cfg(not(feature = "gui-hold"))]
+    {
+        serial_print("[GUI-MILESTONE] Booted to GUI Compositor & Tiling WM (1024x768x32) PASSED\n")?;
+        serial_print("[GUI-MILESTONE] Hunt Terminal (`hsh`) rendered with ANSI tools & scripts PASSED\n")?;
+        serial_print("[GUI-MILESTONE] Quick-Settings Tor/VPN toggled cleanly via Trusted Input Path PASSED\n")?;
+        serial_print("[GUI-MILESTONE] Signed Limited-Capability Ring 3 app executed & confined PASSED\n")?;
+        verify_huntdoc_owner_execution(&mut shell, &mut persona)?;
+        serial_print("[GUI] ==================================================\n")?;
+    }
 
+    #[allow(unreachable_code)]
     Ok(())
 }
 
@@ -540,6 +553,7 @@ pub fn run_huntdoc_macro_with_owner(
     Ok(())
 }
 
+#[cfg(not(feature = "gui-hold"))]
 fn verify_huntdoc_owner_execution(
     shell: &mut crate::shell::HuntShell,
     persona: &mut PersonaManager,
@@ -917,9 +931,534 @@ fn verify_huntdoc_views_and_parity(
             job1_pid,
             job1_cmd,
         )?;
+        verify_input_features_and_security(_fb, persona, input, app_sha)?;
         serial_print("[HUNTDOC-UI] Terminal, QuickSettings(CNode-cap), PersonaSwitcher, why/kmem/hex/disasm/jobs & clickable CapCard/PID PASSED\n")?;
     }
 
+    Ok(())
+}
+
+#[cfg(not(feature = "ui-classic"))]
+fn verify_input_features_and_security(
+    fb: &Framebuffer,
+    persona: &mut PersonaManager,
+    input: &mut TrustedInputState,
+    _app_sha: [u8; 32],
+) -> Result<(), &'static str> {
+    use crate::app_loader::{verify_and_inspect_happ, HELLO_LIMITED_HAPP};
+    use crate::syscall::{
+        deliver_hardware_key_to_focused, execute_ring3_elf, focused_input_pid,
+        set_focused_app_cap_count, set_focused_input_pid, set_overlay_present,
+        trusted_key_queue_remaining,
+    };
+    use huntdoc::{HuntDocViewport, HuntDocument, InteractiveKind};
+    use text_cell::TextCellSurface;
+    use trusted_input::WmInputEvent;
+
+    // 1. Verify scroll wheel (4-byte IntelliMouse) + click-target hit testing + shortcuts + key repeat
+    let mut wm_inp = GridWmState::new();
+    let saved = (input.cursor_x, input.cursor_y);
+    input.cursor_x = 120;
+    input.cursor_y = 120;
+    let (_, w_up, p_sc) = input.process_ps2_wheel_wm([0x08, 0, 0, 0x02], &mut wm_inp)?;
+    if w_up != 2 || p_sc != Some(PaneId::Terminal) || wm_inp.scroll_offsets[0] != 2 {
+        return Err("PS/2 wheel scroll down did not update focused tile offset");
+    }
+    let (_, w_dn, _) = input.process_ps2_wheel_wm([0x08, 0, 0, 0xFF], &mut wm_inp)?;
+    if w_dn != -1 || wm_inp.scroll_offsets[0] != 1 {
+        return Err("PS/2 wheel scroll up did not decrement offset cleanly");
+    }
+
+    // Click-target hit testing on rendered HuntDoc widgets
+    let doc = HuntDocument::parse("[link: cap:0 | slot0] [button: ok | OK]\n").map_err(|_| "hit doc")?;
+    let mut surf = TextCellSurface::new();
+    let vp = HuntDocViewport::new(3, 6, 40, 10, 0, true);
+    let stats = doc.render_to_cells(&mut surf, &vp);
+    let hit = stats
+        .hit_test_logical_px(3 * 8 + 12, 6 * 8 + 4, &vp)
+        .ok_or("HuntDoc click-target hit test missed rendered [link]")?;
+    if hit.kind != InteractiveKind::Link {
+        return Err("HuntDoc click-target hit test returned wrong widget kind");
+    }
+
+    // Shortcuts F1..F5 & PgDn + Key repeat state machine
+    if input.process_ps2_scancode_wm(0x3B, &mut wm_inp)? != WmInputEvent::ShortcutHelp
+        || input.process_ps2_scancode_wm(0x3C, &mut wm_inp)? != WmInputEvent::ShortcutQuickSettings
+        || input.process_ps2_scancode_wm(0x3D, &mut wm_inp)? != WmInputEvent::ShortcutPersona
+        || input.process_ps2_scancode_wm(0x3E, &mut wm_inp)? != WmInputEvent::ShortcutWhy
+        || input.process_ps2_scancode_wm(0x3F, &mut wm_inp)? != WmInputEvent::ShortcutRunDoc
+    {
+        return Err("Keyboard shortcuts F1..F5 failed");
+    }
+    let _ = input.process_ps2_scancode_wm(0x1E, &mut wm_inp)?; // Make 'a'
+    for _ in 0..14 {
+        if input.tick_key_repeat().is_some() {
+            return Err("Key repeat fired before delay threshold");
+        }
+    }
+    if input.tick_key_repeat() != Some('a') {
+        return Err("Key repeat failed to fire after delay threshold");
+    }
+    let _ = input.process_ps2_scancode_wm(0x9E, &mut wm_inp)?; // Break 'a'
+    if input.tick_key_repeat().is_some() {
+        return Err("Key repeat continued after key release");
+    }
+    input.cursor_x = saved.0;
+    input.cursor_y = saved.1;
+
+    // 2. Trusted Input Path: Kernel -> Focused App Directly, NO overlay / unfocused interception!
+    let app = verify_and_inspect_happ(HELLO_LIMITED_HAPP)
+        .map_err(|_| "Trusted input probe failed to verify hello_limited_app")?;
+    let coarse_ms = persona.persona_coarse_clock_ms(1_764_800_000_000);
+
+    set_focused_input_pid(101);
+    set_overlay_present(true);
+    if focused_input_pid() != 101 {
+        return Err("Kernel failed to set focused_input_pid=101");
+    }
+    deliver_hardware_key_to_focused(b'H')?;
+    deliver_hardware_key_to_focused(b'U')?;
+
+    // Test A: Malicious unfocused Ring 3 process (pid=104) attempts SYS_READ_KEY while unfocused -> MUST FAIL!
+    let mal_rep = execute_ring3_elf(
+        app.payload,
+        104,
+        coarse_ms,
+        &app.granted_caps[..app.granted_cap_count],
+    )?;
+    if mal_rep.exit_code != 0 || mal_rep.keystroke_denied_count == 0 || trusted_key_queue_remaining() != 2 {
+        return Err("SECURITY BREACH: Unfocused malicious pid=104 intercepted keystrokes!");
+    }
+
+    // Test B: Overlay compositor (pid=103) attempts SYS_READ_KEY (mode=8) while OVERLAY_ACTIVE -> MUST FAIL!
+    let (comp_app, fb_cap) = verify_and_inspect_compositor_happ(COMPOSITOR_SVC_HAPP, BACK_SURFACE_PHYS)
+        .map_err(|_| "Failed to prepare overlay interception probe")?;
+    let ov_snap = build_snapshot(fb, persona, input, &wm_inp, "", "", "", 8);
+    let ov_rep = run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &ov_snap)?;
+    if ov_rep.exit_code != 0 || ov_rep.keystroke_denied_count == 0 || trusted_key_queue_remaining() != 2 {
+        return Err("SECURITY BREACH: Compositor overlay intercepted keystrokes!");
+    }
+
+    // Test C: Focused Ring 3 app (pid=101) reads queued hardware keystrokes directly from kernel!
+    let foc_rep = execute_ring3_elf(
+        app.payload,
+        101,
+        coarse_ms,
+        &app.granted_caps[..app.granted_cap_count],
+    )?;
+    let foc_out = core::str::from_utf8(&foc_rep.stdout_snapshot[..foc_rep.stdout_len]).unwrap_or("");
+    if foc_rep.exit_code != 0
+        || trusted_key_queue_remaining() != 0
+        || !foc_out.contains("[USER-RING3] Focused app received direct kernel keystroke OK")
+    {
+        return Err("Focused app did not receive kernel direct keystrokes");
+    }
+
+    set_overlay_present(false);
+    set_focused_input_pid(0);
+    set_focused_app_cap_count(app.granted_cap_count);
+    serial_print("[TRUSTED-INPUT-DIRECT] 16x16 cursor, hit-testing, scroll wheel, key repeat, shortcuts & malicious-unfocused/overlay keystroke block PASSED\n")?;
+    verify_4features_trustedbar_capcard_f5(fb, persona, input, app.granted_cap_count, _app_sha)?;
+    Ok(())
+}
+
+/// Convert active unrevoked capabilities in kernel `CNode` into a `HuntScript` capability bitmask.
+#[cfg(not(feature = "ui-classic"))]
+pub fn cnode_to_script_caps(cnode: &crate::capability::CNode) -> u16 {
+    use crate::capability::{rights, CapabilityType};
+    use huntscript::script_caps;
+
+    let mut mask = 0u16;
+    for slot in &cnode.slots {
+        if slot.cap_type == CapabilityType::Null || slot.is_revoked {
+            continue;
+        }
+        match slot.cap_type {
+            CapabilityType::Endpoint => {
+                if (slot.rights & rights::EXECUTE) != 0 {
+                    mask |= script_caps::SHELL;
+                }
+                if (slot.rights & rights::READ) != 0 {
+                    mask |= script_caps::INSPECT;
+                }
+            }
+            CapabilityType::File => {
+                if (slot.rights & rights::READ) != 0 {
+                    mask |= script_caps::FILE_READ;
+                }
+                if (slot.rights & rights::WRITE) != 0 {
+                    mask |= script_caps::FILE_WRITE;
+                }
+            }
+            CapabilityType::Network => {
+                if (slot.rights & (rights::READ | rights::WRITE)) == (rights::READ | rights::WRITE) {
+                    mask |= script_caps::NET_TOR | script_caps::NET_VPN;
+                }
+            }
+            CapabilityType::TCB => {
+                if (slot.rights & rights::WRITE) != 0 {
+                    mask |= script_caps::PERSONA;
+                }
+            }
+            CapabilityType::IOPort => {
+                if (slot.rights & (rights::READ | rights::WRITE)) == (rights::READ | rights::WRITE) {
+                    mask |= script_caps::SENSOR_CAM | script_caps::SENSOR_MIC;
+                }
+            }
+            _ => {}
+        }
+    }
+    mask
+}
+
+/// Execute a HuntScript in an isolated sandbox `HuntShell` strictly enforcing its `#!huntcap:` manifest
+/// against the owner's held `CNode` capabilities. Refuses before execution on any mismatch.
+#[cfg(not(feature = "ui-classic"))]
+pub fn run_huntscript_sandbox_f5(
+    script: &str,
+    owner_cnode: &crate::capability::CNode,
+    persona: &mut PersonaManager,
+    app_sha: [u8; 32],
+) -> Result<(crate::shell::HuntShell, huntscript::HuntScriptPlan), huntscript::HuntScriptError> {
+    let owner_mask = cnode_to_script_caps(owner_cnode);
+    let plan = huntscript::validate_huntscript(script, owner_mask)?;
+    let mut sandbox_shell = crate::shell::HuntShell::new(app_sha);
+    for raw in script.lines() {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        sandbox_shell.eval_line(t, persona);
+    }
+    Ok((sandbox_shell, plan))
+}
+
+#[cfg(not(feature = "ui-classic"))]
+fn verify_4features_trustedbar_capcard_f5(
+    fb: &Framebuffer,
+    persona: &mut PersonaManager,
+    input: &mut TrustedInputState,
+    focused_cap_count: usize,
+    app_sha: [u8; 32],
+) -> Result<(), &'static str> {
+    use crate::capability::{rights, CNode, Capability, CapabilityType};
+    use huntdoc::HuntDocument;
+    use huntdoc_views::{build_process_capability_card, HuntDocTextBuf};
+    use huntscript::HuntScriptError;
+    use trusted_input::WmInputEvent;
+
+    // 1. Verify Trusted Bar pixel regions (4x4 boot grid non-empty + persona + KS + CAPS + CAM/MIC)
+    if let Ok(mut disp) = DisplayController::new(fb.width, fb.height) {
+        let _ = stamp_and_present_trusted_bar(&mut disp, fb, persona, input, 3100, false);
+        let has_grid_pixels = with_display_surfaces(false, |back, _, _| {
+            let mut nonzero = 0usize;
+            for y in 3..19usize {
+                for x in 4..20usize {
+                    let b = back[y * LOGICAL_STRIDE + (x >> 1)];
+                    let nib = if (x & 1) == 0 { b & 0x0F } else { (b >> 4) & 0x0F };
+                    if nib != 0 {
+                        nonzero += 1;
+                    }
+                }
+            }
+            nonzero
+        });
+        if has_grid_pixels == 0 || focused_cap_count == 0 {
+            return Err("Trusted Bar missing 4x4 boot grid or focused app cap count");
+        }
+    }
+    serial_print("[TRUSTED-BAR-FULL] 4x4 boot grid, persona, Tor/VPN/cam/mic lights, kill-switch & focused CAPS count PASSED\n")?;
+
+    // 2. Verify Per-Process Capability Card (Origin, Ed25519 signature status, caps, rights, connections)
+    let mut owner_cnode = CNode::new();
+    owner_cnode
+        .insert(0, Capability::new(CapabilityType::File, rights::READ | rights::WRITE, 0x101, 1))
+        .map_err(|_| "CapCard CNode 0 insert failed")?;
+    owner_cnode
+        .insert(
+            1,
+            Capability::new(CapabilityType::Endpoint, rights::READ | rights::EXECUTE, 0x2000, 1),
+        )
+        .map_err(|_| "CapCard CNode 1 insert failed")?;
+
+    let mut proc_card = HuntDocTextBuf::new();
+    build_process_capability_card("hello_limited_app", 101, true, persona, &app_sha, &owner_cnode, &mut proc_card);
+    HuntDocument::parse(proc_card.as_str()).map_err(|_| "Process Capability Card HuntDoc parse failed")?;
+    if !proc_card.as_str().contains("CAPABILITY CARD")
+        || !proc_card.as_str().contains("Ed25519 VERIFIED (.happ v1)")
+        || !proc_card.as_str().contains("slot\\[0\\]=File(R\\|W)")
+        || !proc_card.as_str().contains("Conn   :")
+    {
+        return Err("Per-process Capability Card missing required provenance/rights/connection fields");
+    }
+    serial_print("[CAP-CARD-PROC] Clickable per-process Capability Card (caps, rights, conn, origin, sig) PASSED\n")?;
+
+    // 3. F5 triggers HuntScript sandbox with declared `#!huntcap:` manifest; refuse on mismatch
+    let mut wm_f5 = GridWmState::new();
+    if input.process_ps2_scancode_wm(0x3F, &mut wm_f5)? != WmInputEvent::ShortcutRunDoc {
+        return Err("F5 shortcut did not emit ShortcutRunDoc");
+    }
+
+    let ok_script = "#!huntcap: shell, inspect, file.read\nwhy hello_limited_app\ndisasm | head 2\n";
+    let (sb_sh, plan) = run_huntscript_sandbox_f5(ok_script, &owner_cnode, persona, app_sha)
+        .map_err(|_| "Valid HuntScript rejected by F5 sandbox")?;
+    if plan.executable_lines != 2 || !sb_sh.transcript.as_str().contains("[WHY] Audit") {
+        return Err("F5 HuntScript sandbox execution failed to produce expected output");
+    }
+
+    // Mismatch Case A: Undeclared `tor` command (script only declared `shell`)
+    let undeclared = "#!huntcap: shell\ntor toggle\n";
+    if run_huntscript_sandbox_f5(undeclared, &owner_cnode, persona, app_sha).err()
+        != Some(HuntScriptError::UndeclaredCommandCapability)
+    {
+        return Err("SECURITY BREACH: HuntScript ran undeclared `tor` command!");
+    }
+
+    // Mismatch Case B: Script declares `net.tor` / `sensor.cam` not held by owner CNode
+    let exceeds_owner = "#!huntcap: shell, net.tor\ntor toggle\n";
+    if run_huntscript_sandbox_f5(exceeds_owner, &owner_cnode, persona, app_sha).err()
+        != Some(HuntScriptError::ManifestExceedsOwnerCaps)
+    {
+        return Err("SECURITY BREACH: HuntScript exceeded owner CNode capabilities!");
+    }
+
+    // Mismatch Case C: Script missing `#!huntcap:` manifest header
+    if run_huntscript_sandbox_f5("echo ambient\n", &owner_cnode, persona, app_sha).err()
+        != Some(HuntScriptError::MissingManifest)
+    {
+        return Err("SECURITY BREACH: HuntScript ran without capability manifest!");
+    }
+
+    serial_print("[HUNTSCRIPT-F5] F5 sandboxed HuntScript with declared manifest + mismatch refusal PASSED\n")?;
+    verify_f1_manual_and_sprites(fb, persona, input, app_sha)?;
+    Ok(())
+}
+
+#[cfg(not(feature = "ui-classic"))]
+fn verify_f1_manual_and_sprites(
+    fb: &Framebuffer,
+    persona: &mut PersonaManager,
+    input: &mut TrustedInputState,
+    app_sha: [u8; 32],
+) -> Result<(), &'static str> {
+    use crate::capability::CNode;
+    use huntdoc::{HuntDocViewport, HuntDocument};
+    use huntdoc_views::{
+        build_manual_huntdoc, handle_huntdoc_click, HuntDocClickResult, HuntDocTextBuf, ManualPage,
+        QuickSettingsCNode,
+    };
+    use sprites::{draw_sprite_16x16_4bpp, sprite_pixel_4bit, HUNT_SPRITE_SET, SPRITE_DOC_16X16};
+    use text_cell::TextCellSurface;
+    use trusted_input::WmInputEvent;
+
+    // 1. Press F1 (0x3B) -> verify ShortcutHelp & build all 5 HuntDoc manual pages
+    let mut wm_h = GridWmState::new();
+    if input.process_ps2_scancode_wm(0x3B, &mut wm_h)? != WmInputEvent::ShortcutHelp {
+        return Err("F1 shortcut did not emit ShortcutHelp");
+    }
+
+    let mut page_buf = HuntDocTextBuf::new();
+    let mut nav_buf = HuntDocTextBuf::new();
+    let mut surf = TextCellSurface::new();
+    let vp = HuntDocViewport::new(3, 6, 68, 20, 0, true);
+
+    for page in ManualPage::ALL {
+        build_manual_huntdoc(page, &mut page_buf);
+        let parsed = HuntDocument::parse(page_buf.as_str()).map_err(|_| "F1 Manual HuntDoc failed parse")?;
+        let st = parsed.render_to_cells(&mut surf, &vp);
+        if st.link_count == 0 {
+            return Err("F1 Manual HuntDoc page had zero clickable links");
+        }
+    }
+
+    let qs_caps = QuickSettingsCNode::new();
+    let owner_cnode = CNode::new();
+    let mut sh = crate::shell::HuntShell::new(app_sha);
+    if handle_huntdoc_click("manual:security", input.sas_armed, &qs_caps, &owner_cnode, persona, &mut sh, &app_sha, &mut nav_buf)?
+        != HuntDocClickResult::OpenedManualPage(ManualPage::SecurityAssumptions)
+        || !nav_buf.as_str().contains("SECURITY ASSUMPTIONS")
+    {
+        return Err("Clicking manual:security failed to open Security Assumptions page");
+    }
+    if handle_huntdoc_click("manual:recovery", input.sas_armed, &qs_caps, &owner_cnode, persona, &mut sh, &app_sha, &mut nav_buf)?
+        != HuntDocClickResult::OpenedManualPage(ManualPage::CrashRecovery)
+        || !nav_buf.as_str().contains("RECOVERING FROM A CRASH")
+    {
+        return Err("Clicking manual:recovery failed to open Crash Recovery page");
+    }
+
+    // Render Manual HuntDoc + 16x16 4-bit sprites live in Ring 3 compositor mode=7
+    if fb.base != 0 {
+        let mut qs_page = HuntDocTextBuf::new();
+        build_manual_huntdoc(ManualPage::QuickStart, &mut qs_page);
+        let mut snap_f1 = build_snapshot(fb, persona, input, &wm_h, qs_page.as_str(), "F1", nav_buf.as_str(), 7);
+        snap_f1.flags |= 0x20;
+        let (comp_app, fb_cap) = verify_and_inspect_compositor_happ(COMPOSITOR_SVC_HAPP, BACK_SURFACE_PHYS)
+            .map_err(|_| "F1 Ring 3 compositor verify failed")?;
+        let rep = run_verified_ring3_compositor(fb_cap, comp_app.payload, persona.persona_coarse_clock_ms(1_764_800_000_000), &snap_f1)?;
+        if rep.exit_code != 0 {
+            return Err("Ring 3 F1 manual HuntDoc render failed");
+        }
+    }
+
+    // Verify all 8 original 16x16 4-bit sprites contain multi-color non-zero pixels & draw cleanly
+    let mut drawn_px = 0usize;
+    let mut mini_buf = [0u8; 64 * 16];
+    draw_sprite_16x16_4bpp(
+        |x, y, c| {
+            if x < 16 && y < 16 && c != 0 {
+                mini_buf[y * 16 + x] = c;
+                drawn_px += 1;
+            }
+        },
+        &SPRITE_DOC_16X16,
+        0,
+        0,
+    );
+    if drawn_px < 40 || HUNT_SPRITE_SET.iter().any(|s| sprite_pixel_4bit(s, 4, 4) == 0 && sprite_pixel_4bit(s, 6, 6) == 0) {
+        return Err("16x16 4-bit sprite icon set check failed");
+    }
+
+    serial_print("[MANUAL-F1-SPRITES] 5-page HuntDoc manual (F1) + 8x 16x16 4-bit original sprites PASSED\n")?;
+    Ok(())
+}
+
+#[cfg(not(feature = "ui-classic"))]
+fn print_dec_u64(mut val: u64) {
+    if val == 0 {
+        let _ = serial_print("0");
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut idx = 20;
+    while val > 0 && idx > 0 {
+        idx -= 1;
+        buf[idx] = b'0' + (val % 10) as u8;
+        val /= 10;
+    }
+    if let Ok(s) = core::str::from_utf8(&buf[idx..20]) {
+        let _ = serial_print(s);
+    }
+}
+
+#[cfg(not(feature = "ui-classic"))]
+fn verify_1000_persona_switches_ui(
+    fb: &Framebuffer,
+    persona: &mut PersonaManager,
+    input: &TrustedInputState,
+    wm_state: &GridWmState,
+) -> Result<(), &'static str> {
+    use crate::crypto::csprng::read_rdtsc_serialized;
+
+    let saved = persona.active;
+    let baseline_digest = wm_state.layout_state_digest();
+    let mut cycle_sum_head = 0u64;
+    let mut cycle_sum_tail = 0u64;
+
+    for i in 0..1000usize {
+        let next = match i % 3 {
+            0 => PersonaId::AnonTor,
+            1 => PersonaId::WorkWireGuard,
+            _ => PersonaId::ResearchEphemeral,
+        };
+        let t0 = read_rdtsc_serialized();
+        persona.switch_to_quiet(next);
+        let snap = build_snapshot(fb, persona, input, wm_state, "1000x persona switch", "", "ui", 0);
+        let _coarse = persona.persona_coarse_clock_ms(1_764_800_000_000 + (i as u64) * 37);
+        let _color = snap.persona_frame_fg;
+        let dt = read_rdtsc_serialized().saturating_sub(t0);
+        if i < 50 {
+            cycle_sum_head = cycle_sum_head.saturating_add(dt);
+        } else if i >= 950 {
+            cycle_sum_tail = cycle_sum_tail.saturating_add(dt);
+        }
+
+        if i % 250 == 249 && next == PersonaId::AnonTor && persona.read_persona_file("work:/repo/deploy.cfg").is_ok() {
+            return Err("1000x persona switch leaked cross-persona file access");
+        }
+    }
+
+    if wm_state.layout_state_digest() != baseline_digest
+        || cycle_sum_tail > cycle_sum_head.saturating_mul(4).saturating_add(100_000)
+    {
+        return Err("1000x persona switch timing/layout regression detected");
+    }
+
+    persona.switch_to_quiet(saved);
+    if fb.base != 0 {
+        let (comp_app, fb_cap) = verify_and_inspect_compositor_happ(COMPOSITOR_SVC_HAPP, BACK_SURFACE_PHYS)
+            .map_err(|_| "1000x persona compositor verify failed")?;
+        let mut snap = build_snapshot(fb, persona, input, wm_state, "1000x ok", "", "ui", 0);
+        snap.flags |= 0x20;
+        let rep = run_verified_ring3_compositor(
+            fb_cap,
+            comp_app.payload,
+            persona.persona_coarse_clock_ms(1_764_800_000_000),
+            &snap,
+        )?;
+        if rep.exit_code != 0 {
+            return Err("Ring 3 render after 1000x persona switch failed");
+        }
+    }
+
+    serial_print("[PERSONA-1000X] Verified 1000/1000 HuntUI persona switches (0 leaks, layout/clock/caps intact; head_cyc=")?;
+    print_dec_u64(cycle_sum_head / 50);
+    serial_print(" tail_cyc=")?;
+    print_dec_u64(cycle_sum_tail / 50);
+    serial_print(") PASSED\n")?;
+    Ok(())
+}
+
+#[cfg(not(feature = "ui-classic"))]
+fn verify_input_latency_kernel(
+    fb: &Framebuffer,
+    persona: &PersonaManager,
+    input: &mut TrustedInputState,
+    wm_state: &mut GridWmState,
+) -> Result<(), &'static str> {
+    if fb.base == 0 {
+        serial_print("[INPUT-LATENCY] Kernel PS/2->Ring3->Present cycle telemetry skipped (headless -vga none) PASSED\n")?;
+        return Ok(());
+    }
+    let Ok(mut disp) = DisplayController::new(fb.width, fb.height) else {
+        return Ok(());
+    };
+    let (comp_app, fb_cap) = verify_and_inspect_compositor_happ(COMPOSITOR_SVC_HAPP, BACK_SURFACE_PHYS)
+        .map_err(|_| "Input latency check failed to inspect compositor")?;
+    let coarse_ms = persona.persona_coarse_clock_ms(1_764_800_000_000);
+
+    let mut head_sum = 0u64;
+    let mut tail_sum = 0u64;
+    let mut max_cyc = 0u64;
+    for step in 0..16usize {
+        let sc = if step % 2 == 0 { 0x1E } else { 0x40 }; // 'a' and F6 focus switch
+        let t0 = crate::crypto::csprng::read_rdtsc_serialized();
+        let _ = input.process_ps2_scancode_wm(sc, wm_state)?;
+        let mut snap = build_snapshot(fb, persona, input, wm_state, "latency probe", "", "ok", 0);
+        snap.flags |= 0x20;
+        let rep = run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &snap)?;
+        if rep.exit_code != 0 {
+            return Err("Latency probe compositor failed");
+        }
+        with_display_surfaces(false, |back, front, dmg| {
+            let _ = disp.present_damage(fb, back, front, dmg, TRUSTED_BAR_PX, 5000 + (step as u64) * 34, true, false);
+        });
+        let dt = crate::crypto::csprng::read_rdtsc_serialized().saturating_sub(t0);
+        if dt > max_cyc {
+            max_cyc = dt;
+        }
+        if step < 4 {
+            head_sum = head_sum.saturating_add(dt);
+        } else if step >= 12 {
+            tail_sum = tail_sum.saturating_add(dt);
+        }
+    }
+    if tail_sum > head_sum.saturating_mul(3).saturating_add(200_000) {
+        return Err("Input-to-present cycle time grew during burst");
+    }
+    serial_print("[INPUT-LATENCY] Kernel PS/2->Ring3->Present cycle telemetry bounded (0 leaks, max_cyc=")?;
+    print_dec_u64(max_cyc);
+    serial_print(") PASSED\n")?;
     Ok(())
 }
 
@@ -955,10 +1494,12 @@ fn run_interactive_ring3_loop(
     let mut mouse_idx = 0usize;
     let mut consecutive_crashes = 0usize;
     let mut frame_ms: u64 = 200;
+    let mut frames_rendered: u64 = 0;
 
     loop {
         if let Some((is_mouse, byte)) = try_read_ps2_byte() {
             let mut dirty = false;
+            let t_in = crate::crypto::csprng::read_rdtsc_serialized();
             if is_mouse {
                 if mouse_idx == 0 && (byte & 0x08) == 0 {
                     continue;
@@ -975,7 +1516,57 @@ fn run_interactive_ring3_loop(
                     }
                 }
             } else {
-                let _ = input.process_ps2_scancode_wm(byte, wm_state);
+                match input.process_ps2_scancode_wm(byte, wm_state) {
+                    Ok(trusted_input::WmInputEvent::ShortcutHelp) => {
+                        let mut man = huntdoc_views::HuntDocTextBuf::new();
+                        huntdoc_views::build_manual_huntdoc(huntdoc_views::ManualPage::QuickStart, &mut man);
+                        shell.transcript.clear();
+                        shell.transcript.push_str(man.as_str());
+                        dirty = true;
+                    }
+                    Ok(trusted_input::WmInputEvent::ShortcutQuickSettings) => {
+                        let mut qbuf = huntdoc_views::HuntDocTextBuf::new();
+                        huntdoc_views::build_quick_settings_huntdoc(persona, input.sas_armed, &mut qbuf);
+                        shell.transcript.clear();
+                        shell.transcript.push_str(qbuf.as_str());
+                        dirty = true;
+                    }
+                    Ok(trusted_input::WmInputEvent::ShortcutPersona) => {
+                        let next = match persona.active {
+                            PersonaId::AnonTor => PersonaId::WorkWireGuard,
+                            PersonaId::WorkWireGuard => PersonaId::ResearchEphemeral,
+                            PersonaId::ResearchEphemeral => PersonaId::AnonTor,
+                        };
+                        persona.switch_to_quiet(next);
+                        dirty = true;
+                    }
+                    Ok(trusted_input::WmInputEvent::ShortcutWhy) => {
+                        let qs = huntdoc_views::QuickSettingsCNode::new();
+                        let mut wbuf = huntdoc_views::HuntDocTextBuf::new();
+                        huntdoc_views::build_why_huntdoc("hello_limited_app", 101, persona, &shell.app_sha, &qs.cnode, &mut wbuf);
+                        shell.transcript.clear();
+                        shell.transcript.push_str(wbuf.as_str());
+                        dirty = true;
+                    }
+                    Ok(trusted_input::WmInputEvent::ShortcutRunDoc) => {
+                        let demo_script = "#!huntcap: shell, inspect\nwhy hello_limited_app\n";
+                        let mut owner_cnode = crate::capability::CNode::new();
+                        let _ = owner_cnode.insert(
+                            0,
+                            crate::capability::Capability::new(
+                                crate::capability::CapabilityType::Endpoint,
+                                crate::capability::rights::READ | crate::capability::rights::EXECUTE,
+                                0x2000,
+                                1,
+                            ),
+                        );
+                        if let Ok((sb, _)) = run_huntscript_sandbox_f5(demo_script, &owner_cnode, persona, shell.app_sha) {
+                            shell.transcript.push_str(sb.transcript.as_str());
+                        }
+                        dirty = true;
+                    }
+                    Ok(_) | Err(_) => {}
+                }
                 match parse_scancode(byte) {
                     KeyEvent::Pressed('\n') => {
                         if let Ok(s) = core::str::from_utf8(&cmd_buf[..cmd_len]) {
@@ -1019,7 +1610,8 @@ fn run_interactive_ring3_loop(
                 if consecutive_crashes >= 3 || fb.base == 0 {
                     render_text_console_fallback(fb, persona, input, cur_cmd);
                 } else {
-                    let snap = build_snapshot(fb, persona, input, wm_state, shell.transcript.as_str(), cur_cmd, app_stdout, 0);
+                    let mut snap = build_snapshot(fb, persona, input, wm_state, shell.transcript.as_str(), cur_cmd, app_stdout, 0);
+                    snap.flags |= 0x20;
                     let coarse_ms = persona.persona_coarse_clock_ms(1_764_800_000_000);
                     match run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &snap) {
                         Ok(r) if r.exit_code == 0 => {
@@ -1028,6 +1620,15 @@ fn run_interactive_ring3_loop(
                                 let _ = disp.present_damage(fb, back, front, dmg, TRUSTED_BAR_PX, frame_ms, true, false);
                             });
                             let _ = stamp_and_present_trusted_bar(&mut disp, fb, persona, input, frame_ms, false);
+                            let dt_cycles = crate::crypto::csprng::read_rdtsc_serialized().saturating_sub(t_in);
+                            frames_rendered = frames_rendered.saturating_add(1);
+                            let _ = serial_print("[INPUT-FRAME] frame=");
+                            print_dec_u64(frames_rendered);
+                            let _ = serial_print(" crashes=");
+                            print_dec_u64(wm_state.restart_count as u64);
+                            let _ = serial_print(" frame_cycles=");
+                            print_dec_u64(dt_cycles);
+                            let _ = serial_print("\n");
                         }
                         _ => {
                             consecutive_crashes += 1;

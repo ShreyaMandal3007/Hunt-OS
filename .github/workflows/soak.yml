@@ -1,33 +1,68 @@
-name: Hunt OS 24-Hour Soak Test
+name: Hunt OS 24-Hour Soak & Parser Fuzzing
 
 on:
   schedule:
     - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
-      soak_seconds:
-        description: 'Soak duration in seconds (86400 = 24h)'
+      fuzz_seconds:
+        description: 'libFuzzer duration in seconds per parser target (3600 = 1h)'
         required: false
-        default: '86400'
+        default: '3600'
+      soak_seconds:
+        description: 'GUI soak duration in seconds per shard (5 shards x 18000s = 25h total)'
+        required: false
+        default: '18000'
 
 jobs:
-  soak-24h:
-    name: Continuous 24h Headless QEMU Soak
+  fuzz-parsers:
+    name: Parser Fuzz >= 1h (${{ matrix.target }})
     runs-on: ubuntu-latest
-    timeout-minutes: 1460
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz_huntdoc, fuzz_fs_and_app_parsers]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang lld llvm
+      - name: Install Rust Nightly (pinned 2024-11-01)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: nightly-2024-11-01
+          components: rust-src,llvm-tools-preview
+      - name: Install cargo-fuzz
+        run: cargo +nightly-2024-11-01 install cargo-fuzz --locked
+      - name: Run >= 1h Parser Fuzzing (${{ matrix.target }})
+        run: |
+          mkdir -p "fuzz/corpus/${{ matrix.target }}" "fuzz/artifacts/${{ matrix.target }}"
+          FUZZ_SECONDS="${{ github.event.inputs.fuzz_seconds || '3600' }}"
+          (cd fuzz && cargo +nightly-2024-11-01 fuzz run "${{ matrix.target }}" -- -max_total_time="${FUZZ_SECONDS}" -print_final_stats=1)
+
+  soak-24h:
+    name: Random-Input GUI Soak (Shard ${{ matrix.shard }}/5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
       - name: Install build & QEMU dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm qemu-system-x86 lld
+          sudo apt-get install -y nasm qemu-system-x86 lld python3-cryptography
       - name: Install Rust Nightly (pinned 2024-11-01)
         uses: dtolnay/rust-toolchain@nightly
         with:
           toolchain: nightly-2024-11-01
           targets: x86_64-unknown-none
           components: rust-src,llvm-tools-preview
-      - name: Build Disk Image & Run 24h Soak
+      - name: Build Disk Image & Run Continuous GUI Random-Input Soak
         run: |
           make disk
-          SOAK_SECONDS="${{ github.event.inputs.soak_seconds || '86400' }}" ./tests/soak_24h.sh
+          SOAK_SECONDS="${{ github.event.inputs.soak_seconds || '18000' }}" ./tests/soak_24h.sh

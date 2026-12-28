@@ -52,7 +52,10 @@ jobs:
             ovmf \
             mtools \
             lld \
-            dosfstools
+            dosfstools \
+            binutils \
+            python3-cryptography \
+            tshark
 
       - name: Install Rust Nightly (pinned 2024-11-01)
         uses: dtolnay/rust-toolchain@nightly
@@ -61,6 +64,9 @@ jobs:
           targets: x86_64-unknown-none,x86_64-unknown-uefi
           components: rust-src,llvm-tools-preview,miri
 
+      - name: Install cargo-fuzz
+        run: |
+          cargo +nightly-2024-11-01 install cargo-fuzz --locked || true
       - name: Install Just runner
         uses: extractions/setup-just@v4
 

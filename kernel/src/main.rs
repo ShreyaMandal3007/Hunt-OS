@@ -140,6 +140,7 @@ pub fn vga_write(row: usize, col: usize, text: &str, attr: u8) {
 
 /// Render the 4x4 tamper-evident color fingerprint on VGA text mode and serial.
 fn render_fingerprint(digest: &[u8; 32]) -> Result<(), &'static str> {
+    gui::display::store_boot_fingerprint(digest);
     serial_print("\n[VISUALIZER] ==================================================\n")?;
     serial_print("[VISUALIZER]          TAMPER-EVIDENT BOOT FINGERPRINT          \n")?;
     serial_print("[VISUALIZER] ==================================================\n")?;
@@ -256,7 +257,9 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
     serial_print("[K] BootInfo verified: magic='HUNT', version=1\n")?;
     serial_print("[K] E820 memory map entries present\n")?;
 
-    // 1. Verify official crypto test vectors (Rule 6)
+    // 1. Verify official crypto test vectors & init HuntUI 640x480x16 staged boot screen
+    let mut boot_ui = gui::boot_screen::BootScreen::init();
+    boot_ui.update_stage(0, gui::boot_screen::BootStageStatus::Running);
     verify_sha256_nist_vectors()?;
 
     // 2. Compute kernel image SHA-256 hash
@@ -272,6 +275,8 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
 
     // 3. Render Boot Visualizer & Tamper-Evident Fingerprint
     render_fingerprint(&digest)?;
+    boot_ui.update_stage(0, gui::boot_screen::BootStageStatus::Done);
+    boot_ui.update_stage(1, gui::boot_screen::BootStageStatus::Running);
 
     // 4. Initialize GDT, TSS, and IST stacks (Intel SDM Vol. 3A §7.7, §8.2.3)
     gdt::init_gdt_and_tss()?;
@@ -322,21 +327,31 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
         asm!("cli", options(nomem, nostack, preserves_flags));
     }
     serial_print("[APIC] 10/10 Local APIC Timer ticks verified successfully\n")?;
+    boot_ui.update_stage(1, gui::boot_screen::BootStageStatus::Done);
+    boot_ui.update_stage(2, gui::boot_screen::BootStageStatus::Running);
 
     // 9. Run Capability Engine Adversarial Isolation Tests
     capability::run_capability_adversary_tests()?;
+    boot_ui.update_stage(2, gui::boot_screen::BootStageStatus::Done);
+    boot_ui.update_stage(3, gui::boot_screen::BootStageStatus::Running);
 
     // 10. Initialize Drivers Subsystem & Verify Driver Milestone
     drivers::init_drivers_and_run_milestone()?;
+    boot_ui.update_stage(3, gui::boot_screen::BootStageStatus::Done);
+    boot_ui.update_stage(4, gui::boot_screen::BootStageStatus::Running);
 
     // 11. Boot to Interactive Shell (`hsh`), Persona Manager, Ring 3 libc-lite & Compositor GUI (<1s Boot-to-Shell)
     gui::run_gui_desktop_milestone()?;
+    boot_ui.update_stage(4, gui::boot_screen::BootStageStatus::Done);
+    boot_ui.update_stage(5, gui::boot_screen::BootStageStatus::Running);
 
     // 12. Run Audited Cryptography, CSPRNG/DRBG, SME/TME, Dudect & Vector Gate
     crypto::run_full_cryptographic_audit()?;
 
     // 13. Initialize Filesystem, Full-Disk Encryption, Shamir & Duress Boot
     fs::init_crypto_and_fs_subsystem()?;
+    boot_ui.update_stage(5, gui::boot_screen::BootStageStatus::Done);
+    boot_ui.update_stage(6, gui::boot_screen::BootStageStatus::Running);
 
     // 14. Initialize Network Stack (smoltcp), WireGuard, Tor Isolation & Kill Switch Milestone
     net::init_net_and_run_milestone()?;
@@ -346,6 +361,7 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
     deadman::verify_deadman_switch_triggers()?;
     crypto::tpm::verify_tpm_measured_boot(&digest)?;
     ttd::verify_time_travel_debugging()?;
+    boot_ui.update_stage(6, gui::boot_screen::BootStageStatus::Done);
 
     // 16. In-Kernel `no_std` Unit Tests & Stress Tests (CNode Saturation + Scheduler/Trap Torture)
     no_std_tests::run_no_std_unit_tests()?;

@@ -1038,6 +1038,44 @@ impl HuntDocRenderStats {
             frame_hash: 0xCBF2_9CE4_8422_2325,
         }
     }
+
+    /// Hit-test a grid cell `(col, row)` on the `80x60` screen against clickable HuntDoc widgets.
+    pub fn hit_test_cell(
+        &self,
+        col: usize,
+        row: usize,
+        vp: &HuntDocViewport,
+    ) -> Option<&InteractiveWidget> {
+        if col < vp.col0
+            || col >= vp.col0.saturating_add(vp.width)
+            || row < vp.row0
+            || row >= vp.row0.saturating_add(vp.height)
+        {
+            return None;
+        }
+        let rel_col = col - vp.col0;
+        let doc_line = vp.scroll_row.saturating_add(row - vp.row0);
+        for i in 0..self.widget_count.min(MAX_WIDGETS) {
+            let w = &self.widgets[i];
+            if w.doc_line as usize == doc_line
+                && rel_col >= w.col_start as usize
+                && rel_col < w.col_end as usize
+            {
+                return Some(w);
+            }
+        }
+        None
+    }
+
+    /// Hit-test logical `640x480` pointer pixel coordinates against clickable HuntDoc widgets.
+    pub fn hit_test_logical_px(
+        &self,
+        lx: usize,
+        ly: usize,
+        vp: &HuntDocViewport,
+    ) -> Option<&InteractiveWidget> {
+        self.hit_test_cell(lx / 8, ly / 8, vp)
+    }
 }
 
 #[derive(Clone, Copy)]

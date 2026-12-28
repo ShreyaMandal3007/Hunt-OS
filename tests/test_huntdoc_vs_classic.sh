@@ -30,12 +30,14 @@ if [[ "${RC_HD}" -ne 33 ]]; then
 fi
 
 echo "==> 2. Building & Booting Classic UI (--features ui-classic) in QEMU..."
+OFFLINE_FLAG=""
+if [[ -d "${REPO_ROOT}/.cargo-cache/registry" ]]; then OFFLINE_FLAG="--offline"; fi
 CARGO_CFG_CURVE25519_DALEK_BACKEND=serial \
 CARGO_HOME="${REPO_ROOT}/.cargo-cache" \
 RUSTFLAGS="--remap-path-prefix=${REPO_ROOT}=/hunt-os --remap-path-prefix=${REPO_ROOT}/.cargo-cache=/cargo-home -C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=${REPO_ROOT}/target/interrupts.o --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" \
-/home/smileyface/.rustup/toolchains/nightly-2024-11-01-x86_64-unknown-linux-gnu/bin/cargo build \
+cargo +nightly-2024-11-01 build \
     --target "${REPO_ROOT}/x86_64-hunt.json" -Zbuild-std=core,compiler_builtins \
-    -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release --features ui-classic
+    -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release --features ui-classic ${OFFLINE_FLAG}
 objcopy --strip-all target/x86_64-hunt/release/hunt_kernel_elf target/hunt_kernel_classic.elf
 dd if=/dev/zero of=target/kernel_classic_padded.bin bs=512 count=1680 2>/dev/null
 dd if=target/hunt_kernel_classic.elf of=target/kernel_classic_padded.bin conv=notrunc 2>/dev/null

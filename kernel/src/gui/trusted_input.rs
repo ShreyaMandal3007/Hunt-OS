@@ -1,13 +1,14 @@
 // ============================================================================
 // Hunt OS - Trusted Input Path (Secure Attention Sequence & PS/2 Routing)
 // Invariant: Apps in Ring 3 CANNOT inject or spoof security toggles (Tor, VPN,
-// Persona, Wi-Fi, Bluetooth, Camera, Mic). Only a hardware-originating SAS
-// (`Ctrl+Alt+Home`) arms privileged Quick-Settings & cursor actions.
-// Keyboard (`F6`, `Shift+F6`, `Alt+H/J/K/L`, `Alt+M`) and mouse pointer focus
-// update the `80x60` Grid WM cleanly inside the kernel.
+// Persona, Wi-Fi, Bluetooth, Camera, Mic). Keystrokes travel from the kernel
+// directly to the focused app; no overlay or unfocused app can intercept them.
+// Supports 16x16 cursor clamping, scroll wheel, key repeat, and F1..F6/shortcuts.
 // ============================================================================
 
-use crate::drivers::ps2::{parse_mouse_packet, parse_scancode};
+use crate::drivers::ps2::{
+    parse_mouse_packet, parse_mouse_packet_intellimouse, parse_scancode, KeyEvent,
+};
 use crate::gui::wm::{FocusDir, GridWmState, PaneId, QuickToggleId, TileLayout, SCREEN_H, SCREEN_W};
 use crate::persona::{PersonaId, PersonaManager};
 use crate::serial_print;
@@ -18,12 +19,78 @@ pub enum WmInputEvent {
     SasArmed,
     FocusChanged(PaneId),
     LayoutToggled,
+    ShortcutHelp,          // F1
+    ShortcutQuickSettings, // F2
+    ShortcutPersona,       // F3
+    ShortcutWhy,           // F4
+    ShortcutRunDoc,        // F5
+    ClearTerminal,         // Ctrl+L
+    ScrollDelta(i8),       // PgUp / PgDn / Wheel
+}
+
+/// Hardware PS/2 typematic key-repeat tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyRepeatState {
+    pub held_code: Option<u8>,
+    pub held_ticks: u32,
+    pub delay_ticks: u32,
+    pub interval_ticks: u32,
+    pub repeat_count: u32,
+}
+
+impl KeyRepeatState {
+    pub const fn new() -> Self {
+        Self {
+            held_code: None,
+            held_ticks: 0,
+            delay_ticks: 15,   // ~500ms at 30Hz
+            interval_ticks: 2, // ~66ms repeat period
+            repeat_count: 0,
+        }
+    }
+
+    pub fn on_scancode(&mut self, sc: u8) {
+        if (sc & 0x80) != 0 {
+            let released = sc & 0x7F;
+            if self.held_code == Some(released) {
+                self.held_code = None;
+                self.held_ticks = 0;
+            }
+            return;
+        }
+        // Ignore pure modifier keys for typematic character repeat
+        if matches!(sc, 0x1D | 0x38 | 0x2A | 0x36) {
+            return;
+        }
+        if self.held_code != Some(sc) {
+            self.held_code = Some(sc);
+            self.held_ticks = 0;
+        }
+    }
+
+    /// Advance 1 frame tick; returns repeated `char` when delay/interval fire.
+    pub fn tick(&mut self) -> Option<char> {
+        let code = self.held_code?;
+        self.held_ticks = self.held_ticks.saturating_add(1);
+        if self.held_ticks < self.delay_ticks {
+            return None;
+        }
+        let elapsed = self.held_ticks - self.delay_ticks;
+        if elapsed % self.interval_ticks.max(1) == 0 {
+            if let KeyEvent::Pressed(ch) = parse_scancode(code) {
+                self.repeat_count = self.repeat_count.saturating_add(1);
+                return Some(ch);
+            }
+        }
+        None
+    }
 }
 
 pub struct TrustedInputState {
     pub sas_armed: bool,
     pub cursor_x: usize,
     pub cursor_y: usize,
+    pub repeat: KeyRepeatState,
     ctrl_held: bool,
     alt_held: bool,
     shift_held: bool,
@@ -36,6 +103,7 @@ impl TrustedInputState {
             sas_armed: false,
             cursor_x: SCREEN_W / 2,
             cursor_y: SCREEN_H / 2,
+            repeat: KeyRepeatState::new(),
             ctrl_held: false,
             alt_held: false,
             shift_held: false,
@@ -50,7 +118,7 @@ impl TrustedInputState {
         Ok(())
     }
 
-    /// Feed hardware PS/2 Set 1 scancode with `80x60` WM keyboard focus & layout navigation.
+    /// Feed hardware PS/2 Set 1 scancode with `80x60` WM focus, shortcuts, key repeat & direct delivery.
     pub fn process_ps2_scancode_wm(
         &mut self,
         sc: u8,
@@ -62,6 +130,10 @@ impl TrustedInputState {
         }
         let was_ext = self.extended_e0;
         self.extended_e0 = false;
+
+        if !was_ext {
+            self.repeat.on_scancode(sc);
+        }
 
         match sc {
             0x1D => self.ctrl_held = true,
@@ -75,15 +147,31 @@ impl TrustedInputState {
                 serial_print("[TRUSTED-INPUT] Hardware SAS (Ctrl+Alt+Home) verified -> Kernel Trusted Path ACTIVE\n")?;
                 return Ok(WmInputEvent::SasArmed);
             }
+            0x49 if was_ext => {
+                let _ = wm.scroll_pane(wm.focused, -3);
+                return Ok(WmInputEvent::ScrollDelta(-3));
+            }
+            0x51 if was_ext => {
+                let _ = wm.scroll_pane(wm.focused, 3);
+                return Ok(WmInputEvent::ScrollDelta(3));
+            }
+            0x3B if !was_ext => return Ok(WmInputEvent::ShortcutHelp),          // F1
+            0x3C if !was_ext => {
+                wm.focused = PaneId::QuickSettings;
+                return Ok(WmInputEvent::ShortcutQuickSettings);                 // F2
+            }
+            0x3D if !was_ext => return Ok(WmInputEvent::ShortcutPersona),       // F3
+            0x3E if !was_ext => return Ok(WmInputEvent::ShortcutWhy),           // F4
+            0x3F if !was_ext => return Ok(WmInputEvent::ShortcutRunDoc),        // F5
             0x40 if !was_ext => {
-                // F6 / Shift+F6: cycle active window focus across the 80x60 grid
                 let p = if self.shift_held {
                     wm.focus_prev()
                 } else {
                     wm.focus_next()
                 };
-                return Ok(WmInputEvent::FocusChanged(p));
+                return Ok(WmInputEvent::FocusChanged(p));                       // F6
             }
+            0x26 if self.ctrl_held && !was_ext => return Ok(WmInputEvent::ClearTerminal), // Ctrl+L
             0x23 if self.alt_held && !was_ext => {
                 return Ok(WmInputEvent::FocusChanged(wm.focus_dir(FocusDir::Left)));
             }
@@ -107,10 +195,14 @@ impl TrustedInputState {
         Ok(WmInputEvent::None)
     }
 
-    /// Update hardware pointer coordinates from 3-byte PS/2 mouse packet.
+    pub fn tick_key_repeat(&mut self) -> Option<char> {
+        self.repeat.tick()
+    }
+
+    /// Update hardware pointer coordinates from 3-byte PS/2 mouse packet (16x16 cursor bounds).
     pub fn process_ps2_mouse_delta(&mut self, pkt: [u8; 3]) -> Result<bool, &'static str> {
         let ev = parse_mouse_packet(&pkt)?;
-        let nx = (self.cursor_x as i32 + ev.dx as i32).clamp(0, (SCREEN_W - 12) as i32);
+        let nx = (self.cursor_x as i32 + ev.dx as i32).clamp(0, (SCREEN_W - 16) as i32);
         let ny = (self.cursor_y as i32 - ev.dy as i32).clamp(0, (SCREEN_H - 16) as i32);
         self.cursor_x = nx as usize;
         self.cursor_y = ny as usize;
@@ -125,7 +217,7 @@ impl TrustedInputState {
     ) -> Result<(bool, Option<PaneId>), &'static str> {
         let ev = parse_mouse_packet(&pkt)?;
         let moved = ev.dx != 0 || ev.dy != 0;
-        let nx = (self.cursor_x as i32 + ev.dx as i32).clamp(0, (SCREEN_W - 12) as i32);
+        let nx = (self.cursor_x as i32 + ev.dx as i32).clamp(0, (SCREEN_W - 16) as i32);
         let ny = (self.cursor_y as i32 - ev.dy as i32).clamp(0, (SCREEN_H - 16) as i32);
         self.cursor_x = nx as usize;
         self.cursor_y = ny as usize;
@@ -138,6 +230,42 @@ impl TrustedInputState {
             None
         };
         Ok((ev.left_button, focused))
+    }
+
+    /// Process 4-byte IntelliMouse packet (cursor move/focus + scroll wheel delta on hovered tile).
+    pub fn process_ps2_wheel_wm(
+        &mut self,
+        pkt: [u8; 4],
+        wm: &mut GridWmState,
+    ) -> Result<(bool, i8, Option<PaneId>), &'static str> {
+        let ev = parse_mouse_packet_intellimouse(&pkt)?;
+        let moved = ev.dx != 0 || ev.dy != 0;
+        let nx = (self.cursor_x as i32 + ev.dx as i32).clamp(0, (SCREEN_W - 16) as i32);
+        let ny = (self.cursor_y as i32 - ev.dy as i32).clamp(0, (SCREEN_H - 16) as i32);
+        self.cursor_x = nx as usize;
+        self.cursor_y = ny as usize;
+
+        let lx = self.cursor_x * 640 / SCREEN_W.max(1);
+        let ly = self.cursor_y * 480 / SCREEN_H.max(1);
+        let focused = if ev.left_button || moved {
+            wm.focus_at_logical_px(lx, ly)
+        } else {
+            None
+        };
+        let scroll_pane = if ev.wheel != 0 {
+            wm.scroll_at_logical_px(lx, ly, ev.wheel).map(|(p, _)| p)
+        } else {
+            None
+        };
+        Ok((ev.left_button, ev.wheel, focused.or(scroll_pane)))
+    }
+
+    /// Convert hardware pointer position to `640x480` logical pixels.
+    pub fn logical_cursor(&self) -> (usize, usize) {
+        (
+            self.cursor_x * 640 / SCREEN_W.max(1),
+            self.cursor_y * 480 / SCREEN_H.max(1),
+        )
     }
 
     /// Invoke Quick-Settings toggle ONLY if Trusted Input Path (`sas_armed`) is active.

@@ -10,8 +10,44 @@
 //   - 30 fps cap (`MIN_FRAME_INTERVAL_MS = 33`)
 // ============================================================================
 
+use core::sync::atomic::{AtomicU8, Ordering};
 use crate::drivers::framebuffer::Framebuffer;
 use crate::gui::font::glyph8;
+
+const ZERO_U8: AtomicU8 = AtomicU8::new(0);
+static BOOT_FINGERPRINT_GRID: [AtomicU8; 16] = [ZERO_U8; 16];
+static BOOT_DIGEST_SHORT: [AtomicU8; 4] = [ZERO_U8; 4];
+
+/// Store 4x4 boot fingerprint colors (derived from kernel SHA-256) for Kernel Trusted Bar & Boot Screen.
+pub fn store_boot_fingerprint(digest: &[u8; 32]) {
+    for (idx, slot) in BOOT_FINGERPRINT_GRID.iter().enumerate() {
+        let b0 = digest[idx * 2];
+        let b1 = digest[idx * 2 + 1];
+        let color = ((b0 ^ b1) % 14) + 1; // Hunt palette 1..14 (non-Obsidian)
+        slot.store(color, Ordering::Release);
+    }
+    for (i, slot) in BOOT_DIGEST_SHORT.iter().enumerate() {
+        slot.store(digest[i], Ordering::Release);
+    }
+}
+
+pub fn get_boot_fingerprint_grid() -> [u8; 16] {
+    let mut out = [1u8; 16];
+    for (i, slot) in BOOT_FINGERPRINT_GRID.iter().enumerate() {
+        let v = slot.load(Ordering::Acquire);
+        out[i] = if v == 0 { ((i as u8) % 14) + 1 } else { v & 0x0F };
+    }
+    out
+}
+
+pub fn get_boot_digest_short() -> [u8; 4] {
+    [
+        BOOT_DIGEST_SHORT[0].load(Ordering::Acquire),
+        BOOT_DIGEST_SHORT[1].load(Ordering::Acquire),
+        BOOT_DIGEST_SHORT[2].load(Ordering::Acquire),
+        BOOT_DIGEST_SHORT[3].load(Ordering::Acquire),
+    ]
+}
 
 pub const LOGICAL_W: usize = 640;
 pub const LOGICAL_H: usize = 480;
@@ -293,7 +329,43 @@ pub fn draw_text_4bpp(buf: &mut [u8], mut x: usize, y: usize, text: &str, fg: u8
     }
 }
 
+/// Draw a crisp 4x4 color-grid icon (`16x16` logical pixels when `cell_px = 4`) from `[u8; 16]`.
+pub fn draw_fingerprint_grid_4bpp(
+    buf: &mut [u8],
+    x0: usize,
+    y0: usize,
+    cell_px: usize,
+    grid: &[u8; 16],
+) {
+    let total = cell_px * 4;
+    if x0 > 0 && y0 > 0 {
+        fill_rect_4bpp(buf, x0 - 1, y0 - 1, total + 2, total + 2, 3); // SteelBorder frame
+    }
+    for r in 0..4usize {
+        for c in 0..4usize {
+            let color = grid[r * 4 + c] & 0x0F;
+            fill_rect_4bpp(buf, x0 + c * cell_px, y0 + r * cell_px, cell_px, cell_px, color);
+        }
+    }
+}
+
+fn format_cap_count_label(count: usize, buf: &mut [u8; 8]) -> &str {
+    buf[..5].copy_from_slice(b"CAPS:");
+    let c = count.min(99);
+    let len = if c >= 10 {
+        buf[5] = b'0' + (c / 10) as u8;
+        buf[6] = b'0' + (c % 10) as u8;
+        7
+    } else {
+        buf[5] = b'0' + c as u8;
+        6
+    };
+    core::str::from_utf8(&buf[..len]).unwrap_or("CAPS:0")
+}
+
 /// Stamp the Kernel-Owned Trusted Bar strictly into rows `[0..TRUSTED_BAR_PX)` of the logical surface.
+/// Contains: 4x4 boot fingerprint grid, SAS indicator, Persona, Tor/VPN lights, Kill-Switch state,
+/// focused app capability count, and hardware Cam/Mic privacy lights.
 pub fn draw_trusted_bar_logical(
     back: &mut [u8],
     persona_name: &str,
@@ -302,40 +374,75 @@ pub fn draw_trusted_bar_logical(
     sas_armed: bool,
     cam_on: bool,
     mic_on: bool,
+    killswitch_strict: bool,
+    focused_cap_count: usize,
 ) {
     fill_rect_4bpp(back, 0, 0, LOGICAL_W, TRUSTED_BAR_PX - 2, 0); // Obsidian BG
     fill_rect_4bpp(back, 0, TRUSTED_BAR_PX - 2, LOGICAL_W, 2, 14); // SkyCyan divider
-    draw_text_4bpp(back, 8, 4, "HUNT OS", 6, Some(0), 72);
-    let (sas_s, sas_fg) = if sas_armed { ("[SAS:ON]", 12) } else { ("[SAS:OFF]", 4) };
-    draw_text_4bpp(back, 80, 4, sas_s, sas_fg, Some(0), 160);
-    draw_text_4bpp(back, 168, 4, persona_name, 14, Some(0), 280);
+
+    // 1. 4x4 Kernel Boot Fingerprint Grid (`x = 4..20, y = 3..19`)
+    let grid = get_boot_fingerprint_grid();
+    draw_fingerprint_grid_4bpp(back, 4, 3, 4, &grid);
+
+    // 2. Identity & SAS Attention Status (`x = 24..100`)
+    draw_text_4bpp(back, 24, 6, "HUNT", 6, Some(0), 58);
+    let (sas_s, sas_fg) = if sas_armed { ("[SAS]", 12) } else { ("[LCK]", 4) };
+    draw_text_4bpp(back, 60, 6, sas_s, sas_fg, Some(0), 102);
+
+    // 3. Active Persona (`x = 106..182`)
+    fill_rect_4bpp(back, 106, 3, 76, 16, 13);
+    draw_text_4bpp(back, 108, 7, persona_name, 6, Some(13), 180);
+
+    // 4. Tor & VPN Status Lights (`x = 186..304`)
+    fill_rect_4bpp(back, 186, 6, 6, 10, if tor_on { 10 } else { 8 });
+    draw_text_4bpp(back, 194, 7, "TOR", if tor_on { 10 } else { 8 }, Some(0), 220);
+
+    fill_rect_4bpp(back, 224, 6, 6, 10, if vpn_on { 10 } else { 8 });
+    draw_text_4bpp(back, 232, 7, "VPN", if vpn_on { 10 } else { 8 }, Some(0), 260);
+
+    // 5. Kernel Kill-Switch State (`x = 266..334`)
+    let (ks_txt, ks_bg) = if !killswitch_strict {
+        ("KS:OFF", 11)
+    } else if !tor_on && !vpn_on {
+        ("KS:BLK", 7)
+    } else {
+        ("KS:ARM", 9)
+    };
+    fill_rect_4bpp(back, 266, 3, 56, 16, ks_bg);
+    draw_text_4bpp(back, 270, 7, ks_txt, 6, Some(ks_bg), 320);
+
+    // 6. Focused App Capability Count (`x = 328..396`)
+    let mut cap_buf = [0u8; 8];
+    let cap_lbl = format_cap_count_label(focused_cap_count, &mut cap_buf);
+    fill_rect_4bpp(back, 328, 3, 62, 16, 2);
+    draw_text_4bpp(back, 332, 7, cap_lbl, 15, Some(2), 388);
+
+    // 7. Hardware Camera & Mic Lights (`x = 396..636`)
+    let cam_bg = if cam_on { 7 } else { 9 };
+    let cam_pip = if cam_on { 8 } else { 10 };
+    fill_rect_4bpp(back, 396, 3, 114, 16, cam_bg);
+    fill_rect_4bpp(back, 400, 6, 6, 10, cam_pip);
     draw_text_4bpp(
         back,
-        288,
-        4,
-        if tor_on { "TOR:ON" } else { "TOR:OFF" },
-        if tor_on { 10 } else { 8 },
-        Some(0),
-        352,
-    );
-    draw_text_4bpp(
-        back,
-        360,
-        4,
-        if vpn_on { "VPN:ON" } else { "VPN:OFF" },
-        if vpn_on { 10 } else { 8 },
-        Some(0),
-        424,
-    );
-    let cam_bg = if cam_on || mic_on { 7 } else { 9 };
-    fill_rect_4bpp(back, 440, 2, 192, 18, cam_bg);
-    draw_text_4bpp(
-        back,
-        448,
-        6,
-        if cam_on || mic_on { "CAM/MIC:ACTIVE!" } else { "CAM=OFF MIC=OFF" },
+        410,
+        7,
+        if cam_on { "CAM:LIVE!" } else { "CAM:OFF  " },
         6,
         Some(cam_bg),
-        628,
+        508,
+    );
+
+    let mic_bg = if mic_on { 7 } else { 9 };
+    let mic_pip = if mic_on { 8 } else { 10 };
+    fill_rect_4bpp(back, 514, 3, 120, 16, mic_bg);
+    fill_rect_4bpp(back, 518, 6, 6, 10, mic_pip);
+    draw_text_4bpp(
+        back,
+        528,
+        7,
+        if mic_on { "MIC:LIVE!" } else { "MIC:OFF  " },
+        6,
+        Some(mic_bg),
+        632,
     );
 }

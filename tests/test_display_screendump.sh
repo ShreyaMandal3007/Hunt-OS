@@ -10,14 +10,16 @@ cd "${REPO_ROOT}"
 source "${REPO_ROOT}/tests/golden/display_hashes.txt"
 
 echo "==> Building Hunt OS Display Layer Golden-Image Kernel (--features display-pattern)..."
+OFFLINE_FLAG=""
+if [[ -d "${REPO_ROOT}/.cargo-cache/registry" ]]; then OFFLINE_FLAG="--offline"; fi
 CARGO_CFG_CURVE25519_DALEK_BACKEND=serial \
 CARGO_HOME="${REPO_ROOT}/.cargo-cache" \
 RUSTFLAGS="--remap-path-prefix=${REPO_ROOT}=/hunt-os --remap-path-prefix=${REPO_ROOT}/.cargo-cache=/cargo-home -C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=${REPO_ROOT}/target/interrupts.o --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" \
-/home/smileyface/.rustup/toolchains/nightly-2024-11-01-x86_64-unknown-linux-gnu/bin/cargo build \
+cargo +nightly-2024-11-01 build \
   --target "${REPO_ROOT}/x86_64-hunt.json" \
   -Zbuild-std=core,compiler_builtins \
   -Zbuild-std-features=compiler-builtins-mem \
-  --bin hunt_kernel_elf --release --features display-pattern --offline
+  --bin hunt_kernel_elf --release --features display-pattern ${OFFLINE_FLAG}
 
 objcopy --strip-all target/x86_64-hunt/release/hunt_kernel_elf target/hunt_kernel_pattern.elf
 dd if=/dev/zero of=target/kernel_pattern_padded.bin bs=512 count=1680 2>/dev/null
@@ -105,8 +107,9 @@ def px(pixels, gx, gy):
 _, _, px1 = d1.partition(b"\n255\n")
 _, _, px2 = d2.partition(b"\n255\n")
 
-# Verify Obsidian letterbox + 16-color Hunt palette strip + Kernel Trusted Bar divider
+# Verify Obsidian letterbox + Trusted Bar 4x4 boot fingerprint grid + 16-color Hunt palette strip + Kernel Trusted Bar divider
 assert px(px1, 10, 10) == (0x07, 0x0A, 0x10)
+assert px(px1, 192 + 5, 144 + 5) != (0x07, 0x0A, 0x10), "Trusted Bar 4x4 boot grid missing!"
 assert px(px1, 192 + 100, 144 + 22) == (0x38, 0xBD, 0xF8)
 expected_rgb = [
     (0x07, 0x0A, 0x10), (0x0E, 0x14, 0x1F), (0x18, 0x22, 0x34), (0x33, 0x41, 0x55),

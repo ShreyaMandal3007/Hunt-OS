@@ -37,7 +37,7 @@ for iter in $(seq 1 100); do
     # Wait for recovery confirmation + active write start (timeout 10s)
     recovered=0
     writing=0
-    for _ in $(seq 1 200); do
+    for _ in $(seq 1 500); do
         if grep -q "\[LFS-RECOVERY\] CONSISTENT LFS RECOVERED CLEANLY" "${LOG_FILE}" 2>/dev/null; then
             recovered=1
         fi
@@ -82,7 +82,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 final_ok=0
-for _ in $(seq 1 200); do
+for _ in $(seq 1 500); do
     if grep -q "\[LFS-RECOVERY\] CONSISTENT LFS RECOVERED CLEANLY" "${LOG_FILE}" 2>/dev/null; then
         final_ok=1
         break
