@@ -30,10 +30,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential clang lld llvm
       - name: Install Rust Nightly (pinned 2024-11-01)
-        uses: dtolnay/rust-toolchain@nightly
-        with:
-          toolchain: nightly-2024-11-01
-          components: rust-src,llvm-tools-preview
+        run: |
+          rustup toolchain install nightly-2024-11-01 \
+            --component rust-src,llvm-tools-preview \
+            --default
       - name: Install cargo-fuzz
         run: cargo +nightly-2024-11-01 install cargo-fuzz --locked
       - name: Run >= 1h Parser Fuzzing (${{ matrix.target }})
@@ -57,11 +57,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nasm qemu-system-x86 lld python3-cryptography
       - name: Install Rust Nightly (pinned 2024-11-01)
-        uses: dtolnay/rust-toolchain@nightly
-        with:
-          toolchain: nightly-2024-11-01
-          targets: x86_64-unknown-none
-          components: rust-src,llvm-tools-preview
+        run: |
+          rustup toolchain install nightly-2024-11-01 \
+            --target x86_64-unknown-none \
+            --component rust-src,llvm-tools-preview \
+            --default
       - name: Build Disk Image & Run Continuous GUI Random-Input Soak
         run: |
           make disk
