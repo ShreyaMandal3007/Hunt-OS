@@ -110,11 +110,11 @@ pub fn render_text_console_fallback(
 }
 
 #[cfg(feature = "ui-classic")]
-const BG_DESKTOP: u32 = 0x000B_1018;
+const BG_DESKTOP: u32 = 0x000F_172A;
 #[cfg(feature = "ui-classic")]
-const BG_SURFACE: u32 = 0x0013_1A26;
+const BG_SURFACE: u32 = 0x001E_293B;
 #[cfg(feature = "ui-classic")]
-const BORDER_SUBTLE: u32 = 0x0026_3348;
+const BORDER_SUBTLE: u32 = 0x0033_4155;
 #[cfg(feature = "ui-classic")]
 const TEXT_MAIN: u32 = 0x00E2_E8F0;
 #[cfg(feature = "ui-classic")]
